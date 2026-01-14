@@ -17,6 +17,7 @@ from pipelines.extract import extract_swingseq
 from ..src.io.schema import read_swingseq_json
 from features import compute_features
 from features.columns import FEATURE_COLUMNS
+from detect.swing_segments import SegmentConfig
 
 
 def _ensure_feature_order(df: pd.DataFrame) -> pd.DataFrame:
@@ -40,6 +41,8 @@ def main():
     ap.add_argument("--n_estimators", type=int, default=300)
     ap.add_argument("--max_samples", type=float, default=1.0)
     ap.add_argument("--contamination", default="auto")
+    ap.add_argument("--min_dur", type=float, default=0.6)
+    ap.add_argument("--max_dur", type=float, default=2.5)
 
     ap.add_argument("--no_postprocess", action="store_true")
     ap.add_argument("--no_segment", action="store_true", help="If set, treat each video as a single swing")
@@ -66,6 +69,7 @@ def main():
 
         # base output name (we’ll let extract append _full / _swingK)
         base_seq_path = out_seq_dir / f"{video.stem}_seq.json"
+        segment_cfg = SegmentConfig(min_duration_s=args.min_dur, max_duration_s=args.max_dur)
 
         outs = extract_swingseq(
             video_path=video,
@@ -75,7 +79,8 @@ def main():
             include_club=True,
             do_postprocess=not args.no_postprocess,
             do_phase_label=True,               # default-on anyway
-            segment=not args.no_segment,       # enables compilation slicing
+            segment=True,
+            segment_cfg=segment_cfg,
         )
 
         # normalize to list

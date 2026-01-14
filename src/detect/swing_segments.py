@@ -30,9 +30,8 @@ class SegmentConfig:
     min_swing_frames: int = 25          # discard windows shorter than this
     min_club_visible_frac: float = 0.25 # require enough club detections
 
-    # Optional guardrails (useful once you start filtering slow-mo or weird clips)
-    min_duration_s: float = 0.0         # set later (e.g., 0.6)
-    max_duration_s: float = 1e9         # set later (e.g., 2.5)
+    min_duration_s: float = 0.6
+    max_duration_s: float = 2.5
 
 
 def _clubhead_xy(seq: SwingSeq) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

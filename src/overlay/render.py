@@ -21,6 +21,40 @@ from io.schema import SwingSeq
 
 COLOR = (255, 255, 255)
 
+def _draw_swing_window_bar(img, frame_idx: int, windows: List[Tuple[int, int]]):
+    """
+    Draws a top bar when frame_idx is inside any (start,end) window.
+    """
+    if not windows:
+        return
+    h, w = img.shape[:2]
+    y0, bar_h = 28, 6  # below phase bar if you show both
+    inside = False
+    for (s, e) in windows:
+        if s <= frame_idx <= e:
+            inside = True
+            break
+    if inside:
+        x0, x1 = 10, w - 10
+        cv2.rectangle(img, (x0, y0), (x1, y0 + bar_h), COLOR, -1)
+        cv2.putText(img, "SWING", (x0, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR, 1, cv2.LINE_AA)
+
+
+def _get_windows_from_seq(seq: SwingSeq) -> List[Tuple[int, int]]:
+    """
+    Reads segmentation windows from seq.extra['segmentation']['windows'] if present.
+    Expected format: {"windows":[{"start":int,"end":int},...]}
+    """
+    seg = (seq.extra or {}).get("segmentation") or {}
+    wins = seg.get("windows") or []
+    out: List[Tuple[int, int]] = []
+    for w in wins:
+        try:
+            out.append((int(w["start"]), int(w["end"])))
+        except Exception:
+            pass
+    return out
+
 
 def _draw_phase_bars(img, frame_idx: int, phase_bounds: Dict[str, Tuple[int, int]]):
     h, w = img.shape[:2]
@@ -126,6 +160,11 @@ def render_overlay_from_seq(
 
         if "path_cone" in overlay_markers:
             _draw_path_cone(frame, xs, ys, peak_idx, frame_idx, cone_std)
+
+        if "swing_windows" in overlay_markers:
+            windows = _get_windows_from_seq(seq)
+            _draw_swing_window_bar(frame, frame_idx, windows)
+
 
         out.write(frame)
         frame_idx += 1
