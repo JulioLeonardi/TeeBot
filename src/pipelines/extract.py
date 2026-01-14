@@ -8,17 +8,32 @@ This keeps the per-frame loop minimal and avoids code bloat.
 """
 
 from __future__ import annotations
-
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Union
 
-from io.schema import SwingSeq, VideoMeta, write_swingseq_json
+from io.schema import SwingSeq, VideoMeta, write_swingseq_json, slice_swingseq, swing_duration_s
 from detect.pose_mediapipe import extract_pose_landmarks_from_video
 from detect.club_yolo import extract_club_keypoints_from_video
 from detect.sync import align_streams
+from detect.phases import detect_phases, phase_bounds
+from detect.swing_segments import find_swing_windows, SegmentConfig
+from pipelines.postprocess import postprocess, PostprocessConfig
 
-from postprocess import postprocess, PostprocessConfig
-from detect.phases import detect_phases, phase_bounds, PhaseConfig
+
+def _label_phases_inplace(seq: SwingSeq) -> None:
+    phases = detect_phases(seq)
+    seq.phase = phases
+
+    extra = dict(seq.extra or {})
+    extra["phase_bounds"] = {k: [int(v[0]), int(v[1])] for k, v in phase_bounds(phases).items()}
+    extra["phase_detector"] = "detect.phases.detect_phases"
+    extra["phase_detector_version"] = "v1"
+    seq.extra = extra
+
+
+def _postprocess_swing(seq: SwingSeq, cfg: Optional[PostprocessConfig]) -> SwingSeq:
+    # postprocess returns a NEW seq; safe and clean :contentReference[oaicite:1]{index=1}
+    return postprocess(seq, cfg=cfg or PostprocessConfig())
 
 
 def extract_swingseq(
@@ -29,25 +44,42 @@ def extract_swingseq(
     yolo_device: int | str = 0,
     include_pose: bool = True,
     include_club: bool = True,
-    # post-capture steps:
+
+    # Default-on phase labeling
+    do_phase_label: bool = True,
+
+    # Optional segmentation (for compilations)
+    segment: bool = False,
+    segment_cfg: Optional[SegmentConfig] = None,
+    segment_fallback_full: bool = True,
+
+    # Default-on postprocess (your smoothing)
     do_postprocess: bool = True,
     post_cfg: Optional[PostprocessConfig] = None,
-    do_phase_label: bool = False,
-    phase_cfg: Optional[PhaseConfig] = None,
-) -> Path:
+) -> Union[Path, List[Path]]:
+    """
+    If segment=False:
+      writes one seq json to out_seq_json and returns Path.
+
+    If segment=True:
+      writes a full seq json (out_seq_json with _full_seq.json)
+      AND per-swing seq jsons (swing1, swing2, ...)
+      returns list[Path] for the per-swing seq outputs (or [full] if fallback).
+    """
     video_path = str(video_path)
     out_seq_json = Path(out_seq_json)
+    out_seq_json.parent.mkdir(parents=True, exist_ok=True)
 
     fps = w = h = 0
     pose_lms = None
     club_kpts = None
 
-    # Pose (MediaPipe)
+    # 1) Pose (MediaPipe)
     if include_pose:
         fps_p, w_p, h_p, pose_lms = extract_pose_landmarks_from_video(video_path)
         fps, w, h = fps_p, w_p, h_p
 
-    # Club (YOLO)
+    # 2) Club (YOLO)
     if include_club:
         if not yolo_weights_path:
             raise ValueError("include_club=True requires yolo_weights_path.")
@@ -59,19 +91,19 @@ def extract_swingseq(
         if fps == 0:
             fps, w, h = fps_c, w_c, h_c
 
-    # Determine n_frames
+    # 3) Determine n_frames
     n_frames = 0
     if pose_lms is not None:
         n_frames = max(n_frames, len(pose_lms))
     if club_kpts is not None:
         n_frames = max(n_frames, len(club_kpts))
     if n_frames == 0:
-        raise RuntimeError("No streams extracted (n_frames=0). Check include_pose/include_club and dependencies.")
+        raise RuntimeError("No streams extracted (n_frames=0).")
 
     frame_idx = list(range(n_frames))
     t = [i / float(fps) for i in frame_idx] if fps else None
 
-    club_kpts, pose_lms, phase, t = align_streams(
+    club_kpts, pose_lms, _, t = align_streams(
         n_frames=n_frames,
         club_kpts_px=club_kpts,
         pose_lms=pose_lms,
@@ -79,27 +111,75 @@ def extract_swingseq(
         t=t,
     )
 
-    seq = SwingSeq(
+    # Raw full sequence (no smoothing yet; good for segmentation on compilations)
+    full_seq = SwingSeq(
         meta=VideoMeta(fps=float(fps), w=int(w), h=int(h), src=video_path),
         frame_idx=frame_idx,
         t=t,
         club_kpts_px=club_kpts,
         pose_lms=pose_lms,
-        phase=phase,
+        phase=None,
         extra={},
     )
 
-    # Post-capture smoothing/interpolation (your preference)
-    if do_postprocess:
-        seq = postprocess(seq, cfg=post_cfg)
+    # -------------------------
+    # No segmentation path
+    # -------------------------
+    if not segment:
+        if do_phase_label:
+            _label_phases_inplace(full_seq)
 
-    # Optional phase labeling (also post-capture)
-    if do_phase_label:
-        phases = detect_phases(seq, cfg=phase_cfg)
-        seq.phase = phases
-        extra = dict(seq.extra or {})
-        extra["phase_bounds"] = {k: [int(v[0]), int(v[1])] for k, v in phase_bounds(phases).items()}
-        extra["phase_detector_version"] = "v0_minimal_club"
-        seq.extra = extra
+        if do_postprocess:
+            # If you ever set restrict_to_swing_phases=True, phases should already exist.
+            full_seq = _postprocess_swing(full_seq, post_cfg)
 
-    return write_swingseq_json(seq, out_seq_json)
+        return write_swingseq_json(full_seq, out_seq_json)
+
+    # -------------------------
+    # Segmentation path
+    # -------------------------
+
+    # 4) Write full seq for audit/debug
+    full_path = out_seq_json.with_name(out_seq_json.stem.replace("_seq", "") + "_full_seq.json")
+    write_swingseq_json(full_seq, full_path)
+
+    # 5) Segment using RAW extracted signals (avoid smoothing across multiple swings)
+    wins, seg_meta = find_swing_windows(full_seq, cfg=segment_cfg or SegmentConfig())
+
+    # Attach segmentation metadata to the full seq file
+    extra_full = dict(full_seq.extra or {})
+    extra_full["segmentation"] = seg_meta
+    full_seq.extra = extra_full
+    write_swingseq_json(full_seq, full_path)
+
+    if not wins:
+        return [full_path] if segment_fallback_full else []
+
+    base = out_seq_json.stem.replace("_seq", "")
+    outs: List[Path] = []
+
+    # 6) Slice each swing, then phase-label + postprocess per swing
+    for idx, (s, e) in enumerate(wins, start=1):
+        sub = slice_swingseq(full_seq, s, e)
+
+        ex = dict(sub.extra or {})
+        ex["swing_manager"] = {
+            "swing_index": int(idx),
+            "window_start": int(s),
+            "window_end": int(e),
+            "duration_s": float(swing_duration_s(sub)),
+            "source_full_seq": str(full_path),
+        }
+        sub.extra = ex
+
+        if do_phase_label:
+            _label_phases_inplace(sub)
+
+        if do_postprocess:
+            sub = _postprocess_swing(sub, post_cfg)
+
+        out_i = out_seq_json.with_name(f"{base}_swing{idx}_seq.json")
+        write_swingseq_json(sub, out_i)
+        outs.append(out_i)
+
+    return outs

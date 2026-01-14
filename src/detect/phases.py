@@ -73,7 +73,8 @@ def detect_phases(seq: SwingSeq, cfg: Optional[PhaseConfig] = None) -> List[str]
     # crude velocity estimates
     dx = np.diff(np.where(np.isfinite(xs), xs, np.nan), prepend=np.nan)
     dy = np.diff(np.where(np.isfinite(ys), ys, np.nan), prepend=np.nan)
-    speed = np.sqrt(dx * dx + dy * dy)
+    fps = float(seq.meta.fps or 0.0) or 30.0
+    speed = np.sqrt(dx * dx + dy * dy) * fps
     speed[~np.isfinite(speed)] = 0.0
     dy[~np.isfinite(dy)] = 0.0
 

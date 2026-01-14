@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import json
 import math
+import copy
 
 
 Number = Union[int, float]
@@ -188,3 +189,54 @@ def pose_landmarks_to_px(pose_frame_33x4: List[List[Number]], w: int, h: int) ->
         x, y = float(lm[0]), float(lm[1])
         out.append([x * float(w), y * float(h)])
     return out
+
+
+def slice_swingseq(seq: "SwingSeq", start: int, end: int) -> "SwingSeq":
+    """
+    Return a NEW SwingSeq corresponding to frames [start, end] inclusive.
+    Time is re-zeroed so t[0] = 0.0 (when t exists).
+    """
+    seq.validate(strict=True)
+
+    n = seq.n_frames()
+    start = max(0, int(start))
+    end = min(n - 1, int(end))
+    if start > end:
+        raise ValueError(f"slice_swingseq invalid bounds: start={start}, end={end}, n={n}")
+
+    out = copy.deepcopy(seq)
+    sl = slice(start, end + 1)
+
+    out.frame_idx = list(range(end - start + 1))
+
+    if out.t is not None:
+        out.t = out.t[sl]
+        if out.t and out.t[0] is not None:
+            t0 = float(out.t[0])
+            out.t = [None if x is None else float(x) - t0 for x in out.t]
+
+    if out.club_kpts_px is not None:
+        out.club_kpts_px = out.club_kpts_px[sl]
+
+    if out.pose_lms is not None:
+        out.pose_lms = out.pose_lms[sl]
+
+    if out.phase is not None:
+        out.phase = out.phase[sl]
+
+    extra = dict(out.extra or {})
+    extra["slice"] = {"start": int(start), "end": int(end)}
+    out.extra = extra
+
+    out.validate(strict=True)
+    return out
+
+
+def swing_duration_s(seq: "SwingSeq") -> float:
+    n = seq.n_frames()
+    if n <= 1:
+        return 0.0
+    if seq.t is not None and len(seq.t) == n and seq.t[0] is not None and seq.t[-1] is not None:
+        return float(seq.t[-1]) - float(seq.t[0])
+    fps = float(seq.meta.fps or 0.0)
+    return float(n - 1) / fps if fps > 0 else float(n - 1)
