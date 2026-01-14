@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from pipelines.extract import extract_swingseq
-from ..src.io.schema import read_swingseq_json
+from dataio.schema import read_swingseq_json
 from overlay.render import render_overlay_from_seq
 
 

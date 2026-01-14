@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional, Union
 
-from io.schema import SwingSeq, VideoMeta, write_swingseq_json, slice_swingseq, swing_duration_s
+from dataio.schema import SwingSeq, VideoMeta, write_swingseq_json, slice_swingseq, swing_duration_s
 from detect.pose_mediapipe import extract_pose_landmarks_from_video
 from detect.club_yolo import extract_club_keypoints_from_video
 from detect.sync import align_streams

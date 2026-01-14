@@ -29,13 +29,13 @@ from typing import List, Tuple, Optional
 import numpy as np
 import joblib
 
-from ..io.naming import OutputLayout, seq_path, report_path, overlay_path
-from ..io.schema import read_swingseq_json
-from ..pipelines.extract import extract_swingseq
+from dataio.naming import OutputLayout, seq_path, report_path, overlay_path
+from dataio.schema import read_swingseq_json
+from pipelines.extract import extract_swingseq
 
-from ..features import compute_features, align_features_for_model
-from ..rules.engine import load_rules, apply_rules
-from ..overlay.render import render_overlay_from_seq
+from features import compute_features, align_features_for_model
+from rules.engine import load_rules, apply_rules
+from overlay.render import render_overlay_from_seq
 
 
 def _top_z_explanations(x: np.ndarray, feature_names, center, scale, k=3) -> List[Tuple[str, float]]:

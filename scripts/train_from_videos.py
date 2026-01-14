@@ -14,7 +14,7 @@ from sklearn.ensemble import IsolationForest
 import joblib
 
 from pipelines.extract import extract_swingseq
-from ..src.io.schema import read_swingseq_json
+from dataio.schema import read_swingseq_json
 from features import compute_features
 from features.columns import FEATURE_COLUMNS
 from detect.swing_segments import SegmentConfig
