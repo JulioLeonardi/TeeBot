@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Dict, List
 import math
 
-from features.columns import FEATURE_COLUMNS
+from src.features.columns import FEATURE_COLUMNS
 
 
 def _as_float(x) -> float:

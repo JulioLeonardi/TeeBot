@@ -13,11 +13,11 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import IsolationForest
 import joblib
 
-from pipelines.extract import extract_swingseq
-from dataio.schema import read_swingseq_json
-from features import compute_features
-from features.columns import FEATURE_COLUMNS
-from detect.swing_segments import SegmentConfig
+from src.pipelines.extract import extract_swingseq
+from src.dataio.schema import read_swingseq_json
+from src.features import compute_features
+from src.features.columns import FEATURE_COLUMNS
+from src.detect.swing_segments import SegmentConfig
 
 
 def _ensure_feature_order(df: pd.DataFrame) -> pd.DataFrame:

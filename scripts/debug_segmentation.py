@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from pipelines.extract import extract_swingseq
-from dataio.schema import read_swingseq_json
-from overlay.render import render_overlay_from_seq
+from src.pipelines.extract import extract_swingseq
+from src.dataio.schema import read_swingseq_json
+from src.overlay.render import render_overlay_from_seq
 
 
 def main():

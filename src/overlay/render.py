@@ -17,7 +17,7 @@ from typing import Dict, List, Tuple, Optional
 import cv2
 import numpy as np
 
-from dataio.schema import SwingSeq
+from src.dataio.schema import SwingSeq
 
 COLOR = (255, 255, 255)
 

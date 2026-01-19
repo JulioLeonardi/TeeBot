@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import copy
 import numpy as np
 
-from dataio.schema import SwingSeq
+from src.dataio.schema import SwingSeq
 
 
 # -----------------------------

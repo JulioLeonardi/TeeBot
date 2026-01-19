@@ -20,7 +20,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import IsolationForest
 import joblib
 
-from features.columns import FEATURE_COLUMNS
+from src.features.columns import FEATURE_COLUMNS
 
 
 def _load_csv_align(path: Path, cols: List[str]) -> pd.DataFrame:

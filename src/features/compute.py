@@ -15,7 +15,7 @@ import math
 
 import numpy as np
 
-from dataio.schema import SwingSeq
+from src.dataio.schema import SwingSeq
 
 PHASES = ["Address", "Backswing", "Top", "Downswing", "Impact", "Follow", "Finish"]
 

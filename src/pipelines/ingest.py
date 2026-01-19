@@ -15,9 +15,9 @@ from typing import List, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from io.schema import read_swingseq_json
-from features import compute_features
-from features.columns import FEATURE_COLUMNS
+from src.dataio.schema import read_swingseq_json
+from src.features import compute_features
+from src.features.columns import FEATURE_COLUMNS
 
 
 def _iter_seq_paths(seq_glob: str) -> List[Path]:

@@ -5,16 +5,11 @@ Expected model: 3 keypoints per detection (head, mid, grip), each (x,y) in pixel
 We store per-frame 3x2, or None if missing.
 """
 
-from __future__ import annotations
-
-from typing import List, Optional, Tuple
+from ultralytics import YOLO
+import numpy as np
 import cv2
-
-try:
-    from ultralytics import YOLO
-except Exception:
-    YOLO = None
-
+import torch
+from typing import List, Optional, Tuple
 
 def extract_club_keypoints_from_video(
     video_path: str,
@@ -22,7 +17,7 @@ def extract_club_keypoints_from_video(
     yolo_weights_path: str,
     conf: float = 0.15,
     imgsz: int = 960,
-    device: int | str = 0,
+    device: int | str = "cpu",
 ) -> Tuple[float, int, int, List[Optional[List[List[float]]]]]:
     """
     Returns (fps, w, h, club_kpts_px)
@@ -31,10 +26,11 @@ def extract_club_keypoints_from_video(
       - None (no detection)
       - 3 x [x,y] pixels (float)
     """
-    if YOLO is None:
-        raise RuntimeError("ultralytics is not installed or failed to import.")
 
     model = YOLO(yolo_weights_path)
+
+    if device == 0 and (not torch.cuda.is_available()):
+        device = "cpu"
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -45,6 +41,7 @@ def extract_club_keypoints_from_video(
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
     out: List[Optional[List[List[float]]]] = []
+    printed_err = False
 
     while True:
         ok, frame = cap.read()
@@ -52,16 +49,30 @@ def extract_club_keypoints_from_video(
             break
 
         try:
-            res = model.predict(source=frame, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
-            if hasattr(res, "keypoints") and res.keypoints is not None and len(res.keypoints) > 0:
-                k = res.keypoints[0].xy[0].cpu().numpy()  # (3,2)
-                pts = [[float(k[0][0]), float(k[0][1])],
-                       [float(k[1][0]), float(k[1][1])],
-                       [float(k[2][0]), float(k[2][1])]]
-                out.append(pts)
-            else:
+            res = model.predict(frame, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
+
+            if res.boxes is None or len(res.boxes) == 0 or res.keypoints is None:
                 out.append(None)
-        except Exception:
+                continue
+
+            confs = res.boxes.conf
+            best_i = int(confs.argmax().item()) if confs is not None else 0
+
+            k = res.keypoints.xy[best_i].cpu().numpy()  # (K,2)
+
+            if k.shape[0] < 3:
+                out.append(None)
+                continue
+
+            pts = [[float(k[0, 0]), float(k[0, 1])],
+                   [float(k[1, 0]), float(k[1, 1])],
+                   [float(k[2, 0]), float(k[2, 1])]]
+            out.append(pts)
+
+        except Exception as e:
+            if not printed_err:
+                print("[ERROR] YOLO inference/parsing failed:", repr(e))
+                printed_err = True
             out.append(None)
 
     cap.release()

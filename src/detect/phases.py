@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 import numpy as np
 
-from dataio.schema import SwingSeq
+from src.dataio.schema import SwingSeq
 
 
 @dataclass
