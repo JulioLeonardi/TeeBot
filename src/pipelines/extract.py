@@ -16,7 +16,7 @@ from src.detect.pose_mediapipe import extract_pose_landmarks_from_video
 from src.detect.club_yolo import extract_club_keypoints_from_video
 from src.detect.sync import align_streams
 from src.detect.phases import detect_phases, phase_bounds
-from src.detect.swing_segments import find_swing_windows, SegmentConfig
+from src.detect.swing_segments import find_swing_windows, SegmentConfig, drop_tail_pose_windows
 from src.pipelines.postprocess import postprocess, PostprocessConfig
 
 
@@ -35,13 +35,24 @@ def _postprocess_swing(seq: SwingSeq, cfg: Optional[PostprocessConfig]) -> Swing
     # postprocess returns a NEW seq; safe and clean :contentReference[oaicite:1]{index=1}
     return postprocess(seq, cfg=cfg or PostprocessConfig())
 
+def _norm_device(d: int | str) -> str:
+    # Accept common patterns: 0, 1, "cuda:0", "cuda", "cpu", -1
+    if isinstance(d, int):
+        return "cpu" if d < 0 else f"cuda:{d}"
+    d = str(d).strip().lower()
+    if d in {"cpu", "mps"}:
+        return d
+    if d == "cuda":
+        return "cuda:0"
+    return d  # e.g. "cuda:1"
+
 
 def extract_swingseq(
     *,
     video_path: str | Path,
     out_seq_json: str | Path,
     yolo_weights_path: Optional[str] = None,
-    yolo_device: int | str = 0,
+    yolo_device: int | str = "cuda:0",
     include_pose: bool = True,
     include_club: bool = True,
 
@@ -86,7 +97,7 @@ def extract_swingseq(
         fps_c, w_c, h_c, club_kpts = extract_club_keypoints_from_video(
             video_path,
             yolo_weights_path=yolo_weights_path,
-            device=yolo_device,
+            device=_norm_device(yolo_device),
         )
         if fps == 0:
             fps, w, h = fps_c, w_c, h_c
@@ -144,7 +155,14 @@ def extract_swingseq(
     write_swingseq_json(full_seq, full_path)
 
     # 5) Segment using RAW extracted signals (avoid smoothing across multiple swings)
+    if (segment_cfg or SegmentConfig()).require_address_takeaway and not full_seq.phase:
+        _label_phases_inplace(full_seq)
+
     wins, seg_meta = find_swing_windows(full_seq, cfg=segment_cfg or SegmentConfig())
+    wins = drop_tail_pose_windows(wins, full_seq.club_kpts_px, gap_frames=5, speed_thr=6.0)
+
+    seg_meta["windows_filtered"] = [{"start": int(s), "end": int(e)} for s, e in wins]
+    seg_meta["windows"] = seg_meta["windows_filtered"]
 
     # Attach segmentation metadata to the full seq file
     extra_full = dict(full_seq.extra or {})

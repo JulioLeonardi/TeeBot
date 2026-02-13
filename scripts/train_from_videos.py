@@ -15,8 +15,8 @@ import joblib
 
 from src.pipelines.extract import extract_swingseq
 from src.dataio.schema import read_swingseq_json
-from src.features import compute_features
 from src.features.columns import FEATURE_COLUMNS
+from src.features.compute import compute_features
 from src.detect.swing_segments import SegmentConfig
 
 
@@ -33,6 +33,7 @@ def main():
     ap.add_argument("--videos_dir", default="data/swing_videos")
     ap.add_argument("--pattern", default="*.mp4")
     ap.add_argument("--yolo_weights", default="data/yolov8_club/best.pt")
+    ap.add_argument("--device", default="cuda:0", help='YOLO device: "cuda:0", "cuda:1", or "cpu"')
     ap.add_argument("--out_seq_dir", default="data/interim/seq", help="Where to write seq JSONs")
     ap.add_argument("--features_csv", default="data/outputs/tables/features.csv")
     ap.add_argument("--model_dir", default="data/models")
@@ -69,12 +70,17 @@ def main():
 
         # base output name (we’ll let extract append _full / _swingK)
         base_seq_path = out_seq_dir / f"{video.stem}_seq.json"
-        segment_cfg = SegmentConfig(min_duration_s=args.min_dur, max_duration_s=args.max_dur)
+        segment_cfg = SegmentConfig(
+            min_duration_s=args.min_dur,
+            max_duration_s=args.max_dur,
+            require_address_takeaway=False,
+        )
 
         outs = extract_swingseq(
             video_path=video,
             out_seq_json=base_seq_path,
             yolo_weights_path=str(weights),
+            yolo_device=args.device,
             include_pose=True,
             include_club=True,
             do_postprocess=not args.no_postprocess,

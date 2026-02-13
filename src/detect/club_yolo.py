@@ -16,21 +16,30 @@ def extract_club_keypoints_from_video(
     *,
     yolo_weights_path: str,
     conf: float = 0.15,
-    imgsz: int = 960,
-    device: int | str = "cpu",
+    imgsz: int = 640,
+    device: str = "cuda:0",
+    half: bool = True,
+    chunk_size: int = 16,
+    frame_stride: int = 1,    # Higher is cheaper
 ) -> Tuple[float, int, int, List[Optional[List[List[float]]]]]:
     """
     Returns (fps, w, h, club_kpts_px)
 
-    club_kpts_px is length N frames, each entry is either:
-      - None (no detection)
-      - 3 x [x,y] pixels (float)
+    club_kpts_px length == number of frames in the video.
+    Frames skipped by stride are filled with None.
     """
 
-    model = YOLO(yolo_weights_path)
+    print(f"[YOLO] Requested device: {device}")
+    print(f"[YOLO] torch.cuda.is_available(): {torch.cuda.is_available()}")
+    if torch.cuda.is_available():
+        print(f"[YOLO] CUDA device 0: {torch.cuda.get_device_name(0)}")
 
-    if device == 0 and (not torch.cuda.is_available()):
+    # --- device safety ---
+    if device.startswith("cuda") and not torch.cuda.is_available():
         device = "cpu"
+        half = False
+
+    model = YOLO(yolo_weights_path)
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -39,41 +48,87 @@ def extract_club_keypoints_from_video(
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
 
-    out: List[Optional[List[List[float]]]] = []
-    printed_err = False
+    # output aligned to original frame indices
+    out: List[Optional[List[List[float]]]] = [None] * n_frames
+
+    frames: List = []
+    idxs: List[int] = []
+    i = 0
 
     while True:
         ok, frame = cap.read()
         if not ok:
             break
 
-        try:
-            res = model.predict(frame, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
+        if (i % frame_stride) == 0:
+            frames.append(frame)
+            idxs.append(i)
 
-            if res.boxes is None or len(res.boxes) == 0 or res.keypoints is None:
-                out.append(None)
-                continue
+            if len(frames) >= chunk_size:
+                results = model.predict(
+                    frames,
+                    conf=conf,
+                    imgsz=imgsz,
+                    device=device,
+                    half=half,
+                    verbose=True,
+                    batch=len(frames),
+                )
 
-            confs = res.boxes.conf
-            best_i = int(confs.argmax().item()) if confs is not None else 0
+                for frame_i, res in zip(idxs, results):
+                    pts_out = None
 
-            k = res.keypoints.xy[best_i].cpu().numpy()  # (K,2)
+                    kpts = getattr(res, "keypoints", None)
+                    boxes = getattr(res, "boxes", None)
 
-            if k.shape[0] < 3:
-                out.append(None)
-                continue
+                    if kpts is not None and boxes is not None and len(kpts) > 0 and len(boxes) > 0:
+                        # fastest path: assume first detection
+                        best_i = 0
+                        confs = boxes.conf
+                        if confs is not None and len(confs) > 1:
+                            best_i = int(torch.argmax(confs).detach().cpu().item())
 
-            pts = [[float(k[0, 0]), float(k[0, 1])],
-                   [float(k[1, 0]), float(k[1, 1])],
-                   [float(k[2, 0]), float(k[2, 1])]]
-            out.append(pts)
+                        k = kpts.xy[best_i].detach()  # stays on GPU
+                        K = int(k.shape[0])
+                        pts_out = [[float(k[j, 0]), float(k[j, 1])] for j in range(K)]
 
-        except Exception as e:
-            if not printed_err:
-                print("[ERROR] YOLO inference/parsing failed:", repr(e))
-                printed_err = True
-            out.append(None)
+                    out[frame_i] = pts_out
+
+                frames.clear()
+                idxs.clear()
+
+        i += 1
+
+    # flush remaining frames
+    if frames:
+        results = model.predict(
+            frames,
+            conf=conf,
+            imgsz=imgsz,
+            device=device,
+            half=half,
+            verbose=True,
+            batch=len(frames),
+        )
+
+        for frame_i, res in zip(idxs, results):
+            pts_out = None
+            kpts = getattr(res, "keypoints", None)
+            boxes = getattr(res, "boxes", None)
+
+            if kpts is not None and boxes is not None and len(kpts) > 0 and len(boxes) > 0:
+                best_i = 0
+                confs = boxes.conf
+                if confs is not None and len(confs) > 1:
+                    best_i = int(torch.argmax(confs).detach().cpu().item())
+
+                k = kpts.xy[best_i].detach()
+                K = int(k.shape[0])
+                pts_out = [[float(k[j, 0]), float(k[j, 1])] for j in range(K)]
+
+            out[frame_i] = pts_out
 
     cap.release()
     return fps, w, h, out

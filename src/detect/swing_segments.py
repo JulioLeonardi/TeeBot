@@ -33,6 +33,11 @@ class SegmentConfig:
     min_duration_s: float = 0.6
     max_duration_s: float = 2.5
 
+    min_peak_speed_px_s: float = 700.0
+    require_address_takeaway: bool = True
+    address_min_run: int = 6              # frames of Address near the start
+    takeaway_max_delay: int = 25          # must leave Address within this many frames
+
 
 def _clubhead_xy(seq: SwingSeq) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     n = seq.n_frames()
@@ -48,7 +53,7 @@ def _clubhead_xy(seq: SwingSeq) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         if frm is None:
             continue
         try:
-            head = frm[0]
+            head = frm[0]  # keypoint 0
             x, y = float(head[0]), float(head[1])
             if np.isfinite(x) and np.isfinite(y):
                 xs[i], ys[i] = x, y
@@ -117,7 +122,40 @@ def _merge(wins: List[Tuple[int, int]], gap: int) -> List[Tuple[int, int]]:
     return out
 
 
-def find_swing_windows(seq: SwingSeq, cfg: Optional[SegmentConfig] = None) -> Tuple[List[Tuple[int, int]], Dict]:
+def _passes_address_takeaway(seq: "SwingSeq", s2: int, e2: int, cfg: "SegmentConfig") -> bool:
+    """
+    Returns True iff this candidate window starts with a stable Address run and
+    then leaves Address shortly after (i.e., a real takeaway).
+    """
+    # If phases are not present, we can't apply this gate
+    if not getattr(seq, "phase", None):
+        return True  # or False, depending on your preference; True keeps behavior unchanged
+
+    early_end = min(e2, s2 + cfg.takeaway_max_delay)
+    early_phases = seq.phase[s2:early_end + 1]
+    if not early_phases:
+        return False
+
+    # require Address at the start (run-length)
+    addr_run = 0
+    for p in early_phases:
+        if p == "Address":
+            addr_run += 1
+        else:
+            break
+
+    if addr_run < cfg.address_min_run:
+        return False
+
+    # require leaving Address soon after
+    left_address = any(p != "Address" for p in early_phases[addr_run:])
+    return left_address
+
+
+def find_swing_windows(
+    seq: "SwingSeq",
+    cfg: Optional["SegmentConfig"] = None
+) -> Tuple[List[Tuple[int, int]], Dict]:
     """
     Returns:
       windows: list of (start,end) inclusive frame bounds
@@ -145,15 +183,28 @@ def find_swing_windows(seq: SwingSeq, cfg: Optional[SegmentConfig] = None) -> Tu
     wins = _merge(_runs(active), cfg.merge_gap_frames)
 
     padded: List[Tuple[int, int]] = []
+
     for s, e in wins:
         s2 = max(0, s - cfg.pad_frames)
         e2 = min(n - 1, e + cfg.pad_frames)
-        if (e2 - s2 + 1) >= cfg.min_swing_frames:
-            # duration filter (optional)
-            dur = float(e2 - s2) / float(fps)
-            if dur < cfg.min_duration_s or dur > cfg.max_duration_s:
+
+        if (e2 - s2 + 1) < cfg.min_swing_frames:
+            continue
+
+        dur = float(e2 - s2) / float(fps)
+        if dur < cfg.min_duration_s or dur > cfg.max_duration_s:
+            continue
+
+        if cfg.require_address_takeaway and getattr(seq, "phase", None):
+            if not _passes_address_takeaway(seq, s2, e2, cfg):
                 continue
-            padded.append((s2, e2))
+
+        peak = float(np.max(sp[s2:e2 + 1])) if sp.size else 0.0
+        if peak < cfg.min_peak_speed_px_s:
+            continue
+
+        print("[SEG DBG] window", s2, e2, "dur_s", dur, "peak_px_s", peak)
+        padded.append((s2, e2))
 
     meta = {
         "club_visible_frac": vis_frac,
@@ -163,3 +214,50 @@ def find_swing_windows(seq: SwingSeq, cfg: Optional[SegmentConfig] = None) -> Tu
         "windows": [{"start": int(s), "end": int(e)} for s, e in padded],
     }
     return padded, meta
+
+
+def window_motion_score(club_kpts_px, s, e, kp_idx=0):
+    """
+    club_kpts_px: list[None | [[x,y],[x,y],[x,y]]]
+    Use one keypoint (kp_idx) as a proxy (or average all 3 if you want).
+    Returns median per-frame speed in pixels/frame.
+    """
+    pts = []
+    for f in range(s, e):
+        k = club_kpts_px[f]
+        if k is None:
+            continue
+        pts.append(k[kp_idx] if len(k) > kp_idx else k[-1])# [x,y]
+    if len(pts) < 5:
+        return 0.0
+    pts = np.array(pts, dtype=np.float32)
+    d = np.linalg.norm(pts[1:] - pts[:-1], axis=1)  # px/frame
+    return float(np.median(d))
+
+def drop_tail_pose_windows(wins, club_kpts_px, gap_frames=2, speed_thr=6.0):
+    """
+    speed_thr in px/frame: tune per resolution.
+    Start with 6–10 for 1080x1920 portrait.
+    """
+    # normalize dicts -> tuples
+    norm = []
+    for w in wins:
+        if isinstance(w, dict):
+            norm.append((int(w["start"]), int(w["end"])))
+        else:
+            norm.append((int(w[0]), int(w[1])))
+
+    norm.sort(key=lambda x: x[0])
+    if not norm:
+        return norm
+
+    kept = [norm[0]]
+    for s, e in norm[1:]:
+        ps, pe = kept[-1]
+        gap = s - pe
+        score = window_motion_score(club_kpts_px, s, e)
+        # If it starts right after and motion is low, it's likely just pose/recoil
+        if gap <= gap_frames and score < speed_thr:
+            continue
+        kept.append((s, e))
+    return kept
