@@ -1,63 +1,62 @@
 """
 Post-capture postprocessing transforms.
 
-Key design rule (per your request):
+Key design rule:
 - Bayesian interpolation / smoothing happens AFTER we have collected ALL keypoints
-  for a given swing (i.e., after extraction), to avoid bloating the per-frame loop.
+  for a given swing, to avoid bloating the per-frame loop.
 
-This module is intentionally "pipeline-level" (not detect-level):
-- detect/* should stay focused on raw extraction
+This module is intentionally pipeline-level:
+- detect/* stays focused on raw extraction
 - postprocess/* applies optional transforms to a completed SwingSeq
-
-Typical flow:
-  seq = extract_swingseq(...)
-  seq2 = postprocess(seq, cfg=...)
-  write(seq2)
-
-Nothing here should depend on OpenCV.
 """
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
-import copy
+
 import numpy as np
 
-from src.dataio.schema import SwingSeq
+from src.dataio.schema import CLUB_KPT_GRIP, CLUB_KPT_HEAD, CLUB_KPT_HEEL, SwingSeq
 
 
-# -----------------------------
-# Config / knobs
-# -----------------------------
 @dataclass
 class PostprocessConfig:
     enable_club_bayes: bool = True
-    enable_pose_fill: bool = False  # optional later
+    enable_pose_fill: bool = False
     keep_provenance: bool = True
 
-    # which club keypoints to smooth: 0=head, 1=mid, 2=grip
-    club_kpt_indices: Tuple[int, ...] = (0, 1, 2)
+    # Which club keypoints to smooth: 0=grip, 1=heel, 2=clubhead.
+    club_kpt_indices: Tuple[int, ...] = (CLUB_KPT_GRIP, CLUB_KPT_HEEL, CLUB_KPT_HEAD)
 
-    # If True, we’ll only smooth inside a detected swing window (when phase exists).
-    # If False, smooth the entire seq (works even without phases).
+    # If True, only smooth inside detected swing phases when labels exist.
     restrict_to_swing_phases: bool = False
-    allowed_phases: Tuple[str, ...] = ("Backswing", "Top", "Downswing", "Impact", "Follow", "Follow-through", "Finish")
+    allowed_phases: Tuple[str, ...] = (
+        "Backswing",
+        "Top",
+        "Downswing",
+        "Impact",
+        "Follow",
+        "Follow-through",
+        "Finish",
+    )
+
+    # Bayesian smoother knobs.
+    club_bayes_min_obs: int = 2
+    club_bayes_process_var: float = 25.0
+    club_bayes_measurement_var: Optional[float] = None
+    club_bayes_init_var: float = 10_000.0
+    club_bayes_gating_sigma: float = 4.0
 
 
-# -----------------------------
-# Public API
-# -----------------------------
 def postprocess(seq: SwingSeq, cfg: Optional[PostprocessConfig] = None) -> SwingSeq:
     """
     Apply enabled post-capture transforms and return a NEW SwingSeq.
     """
     cfg = cfg or PostprocessConfig()
-
-    # make a deep-ish copy (lists can be mutated)
     out = copy.deepcopy(seq)
 
-    # Determine which frames to operate on
     frame_mask = _select_frame_mask(out, cfg)
 
     if cfg.enable_club_bayes and out.club_kpts_px is not None:
@@ -73,9 +72,6 @@ def postprocess(seq: SwingSeq, cfg: Optional[PostprocessConfig] = None) -> Swing
     return out
 
 
-# -----------------------------
-# Frame selection
-# -----------------------------
 def _select_frame_mask(seq: SwingSeq, cfg: PostprocessConfig) -> np.ndarray:
     """
     Return boolean mask length N indicating which frames are eligible for smoothing/filling.
@@ -87,39 +83,31 @@ def _select_frame_mask(seq: SwingSeq, cfg: PostprocessConfig) -> np.ndarray:
     if not cfg.restrict_to_swing_phases:
         return np.ones(n, dtype=bool)
 
-    # Restrict to allowed phases if phase labels exist; otherwise smooth all.
     if not seq.phase or len(seq.phase) != n:
         return np.ones(n, dtype=bool)
 
     allowed = set(p.lower() for p in cfg.allowed_phases)
     mask = np.array([(p or "").lower() in allowed for p in seq.phase], dtype=bool)
-    # If mask is empty (no allowed phases found), fall back to all
     return mask if mask.any() else np.ones(n, dtype=bool)
 
 
-# -----------------------------
-# Club Bayesian interpolation (stub + clean interface)
-# -----------------------------
-def bayesian_interpolate_club(seq: SwingSeq, *, frame_mask: np.ndarray, cfg: PostprocessConfig) -> SwingSeq:
+def bayesian_interpolate_club(
+    seq: SwingSeq,
+    *,
+    frame_mask: np.ndarray,
+    cfg: PostprocessConfig,
+) -> SwingSeq:
     """
     Bayesian interpolation/smoothing for club keypoints.
 
-    Contract:
-    - Input: completed SwingSeq with club_kpts_px possibly containing None frames.
-    - Output: same seq with club_kpts_px filled/smoothed for frames in frame_mask.
-    - Does NOT require running inside the video loop.
-
-    Implementation note:
-    - This is currently a clean stub with a minimal "good default" fallback:
-      linear interpolation + light smoothing, so the pipeline works end-to-end.
-    - You can later replace `_bayes_smooth_1d` with your full Bayesian model
-      (e.g., Kalman RTS smoother, Bayesian spline, etc.) without touching callers.
+    The current implementation uses a constant-velocity Kalman filter and
+    Rauch-Tung-Striebel backward smoother on each contiguous eligible segment.
+    Missing detections are handled as latent states instead of being linearly filled.
     """
     n = seq.n_frames()
     if n == 0 or seq.club_kpts_px is None:
         return seq
 
-    # Convert to arrays: N x 3 x 2 with NaNs for missing
     arr = np.full((n, 3, 2), np.nan, dtype=float)
     for i in range(n):
         frm = seq.club_kpts_px[i]
@@ -133,93 +121,166 @@ def bayesian_interpolate_club(seq: SwingSeq, *, frame_mask: np.ndarray, cfg: Pos
                 except Exception:
                     continue
 
-    # Apply smoothing only on selected frames
-    idxs = np.where(frame_mask)[0]
-    if idxs.size == 0:
+    if not np.any(frame_mask):
         return seq
 
-    # For each keypoint and coordinate, fill/smooth
     for k in cfg.club_kpt_indices:
-        for d in (0, 1):  # x, y
-            series = arr[:, k, d]
-            sm = _bayes_smooth_1d(series, frame_mask=frame_mask)
-            arr[:, k, d] = sm
+        for d in (0, 1):
+            arr[:, k, d] = _bayes_smooth_1d(arr[:, k, d], frame_mask=frame_mask, cfg=cfg)
 
-    # Write back into list-of-lists format; keep original None outside mask if you prefer
     out_list: List[Optional[List[List[float]]]] = []
     for i in range(n):
         if not frame_mask[i]:
-            # preserve original
             out_list.append(seq.club_kpts_px[i])
             continue
 
-        pts = [[float(arr[i, 0, 0]), float(arr[i, 0, 1])],
-               [float(arr[i, 1, 0]), float(arr[i, 1, 1])],
-               [float(arr[i, 2, 0]), float(arr[i, 2, 1])]]
-
-        # If still NaN (e.g., totally missing), preserve original frame
         if not np.isfinite(arr[i]).all():
             out_list.append(seq.club_kpts_px[i])
-        else:
-            out_list.append(pts)
+            continue
+
+        out_list.append(
+            [
+                [float(arr[i, 0, 0]), float(arr[i, 0, 1])],
+                [float(arr[i, 1, 0]), float(arr[i, 1, 1])],
+                [float(arr[i, 2, 0]), float(arr[i, 2, 1])],
+            ]
+        )
 
     seq.club_kpts_px = out_list
     return seq
 
 
-def _bayes_smooth_1d(series: np.ndarray, *, frame_mask: np.ndarray) -> np.ndarray:
+def _bayes_smooth_1d(
+    series: np.ndarray,
+    *,
+    frame_mask: np.ndarray,
+    cfg: PostprocessConfig,
+) -> np.ndarray:
     """
-    Minimal placeholder for Bayesian interpolation.
+    Smooth a 1D coordinate series with a Bayesian state-space model.
 
-    Today: linear interpolation over NaNs + very light moving-average smoothing.
-    Later: swap with your Bayesian approach (e.g., Kalman smoother / RTS).
-
-    Important: operates on the FULL series but only changes values where frame_mask=True.
+    The full array is preserved, but only positions inside frame_mask may be replaced.
     """
-    x = series.copy()
-    n = x.size
-    if n == 0:
+    x = np.asarray(series, dtype=float).copy()
+    eligible = np.asarray(frame_mask, dtype=bool)
+    if x.size == 0 or not eligible.any():
         return x
 
-    # Only consider masked indices as eligible
-    eligible = frame_mask & np.isfinite(frame_mask)
+    for start, end in _contiguous_true_runs(eligible):
+        smoothed = _kalman_rts_smooth_segment(x[start : end + 1], cfg=cfg)
+        if smoothed is not None:
+            x[start : end + 1] = smoothed
 
-    # If nothing finite in eligible region, return unchanged
-    finite = np.isfinite(x) & eligible
-    if finite.sum() < 2:
-        return x
-
-    # Linear interpolation within eligible region:
-    idx = np.arange(n)
-    known_idx = idx[finite]
-    known_val = x[finite]
-    interp = np.interp(idx, known_idx, known_val)
-
-    # Light smoothing (moving average) within eligible region
-    win = 3
-    kernel = np.ones(win, dtype=float) / float(win)
-    smooth = np.convolve(interp, kernel, mode="same")
-
-    # Only write back where eligible
-    x[eligible] = smooth[eligible]
     return x
 
 
-# -----------------------------
-# Pose filling (stub)
-# -----------------------------
+def _contiguous_true_runs(mask: np.ndarray) -> List[Tuple[int, int]]:
+    runs: List[Tuple[int, int]] = []
+    start: Optional[int] = None
+    for i, flag in enumerate(np.asarray(mask, dtype=bool).tolist()):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    if start is not None:
+        runs.append((start, len(mask) - 1))
+    return runs
+
+
+def _kalman_rts_smooth_segment(
+    series: np.ndarray,
+    *,
+    cfg: PostprocessConfig,
+) -> Optional[np.ndarray]:
+    obs = np.asarray(series, dtype=float)
+    finite = np.isfinite(obs)
+    if int(finite.sum()) < int(cfg.club_bayes_min_obs):
+        return None
+
+    meas_var = _estimate_measurement_var(obs[finite], cfg)
+    process_var = max(float(cfg.club_bayes_process_var), 1e-6)
+    init_var = max(float(cfg.club_bayes_init_var), 1.0)
+    gate_sigma = max(float(cfg.club_bayes_gating_sigma), 0.0)
+
+    F = np.array([[1.0, 1.0], [0.0, 1.0]], dtype=float)
+    H = np.array([[1.0, 0.0]], dtype=float)
+    Q = process_var * np.array([[0.25, 0.5], [0.5, 1.0]], dtype=float)
+    I = np.eye(2, dtype=float)
+
+    first_idx = int(np.flatnonzero(finite)[0])
+    x_filt = np.array([obs[first_idx], 0.0], dtype=float)
+    P_filt = np.diag([init_var, init_var]).astype(float)
+
+    xs_filt: List[np.ndarray] = []
+    Ps_filt: List[np.ndarray] = []
+    xs_pred: List[np.ndarray] = []
+    Ps_pred: List[np.ndarray] = []
+
+    for z in obs:
+        x_pred = F @ x_filt
+        P_pred = F @ P_filt @ F.T + Q
+
+        if np.isfinite(z):
+            innovation = float(z - (H @ x_pred)[0])
+            proj_var = float((H @ P_pred @ H.T)[0, 0])
+            gate_scale = gate_sigma * np.sqrt(max(proj_var + meas_var, 1e-9))
+            if gate_sigma > 0.0 and abs(innovation) > gate_scale:
+                inflate = max(abs(innovation) / max(gate_scale, 1e-9), 1.0) ** 2
+                r_eff = meas_var * inflate
+            else:
+                r_eff = meas_var
+
+            S = proj_var + r_eff
+            K = (P_pred @ H.T) / S
+            x_filt = x_pred + K[:, 0] * innovation
+            P_filt = (I - K @ H) @ P_pred
+            P_filt = 0.5 * (P_filt + P_filt.T)
+        else:
+            x_filt = x_pred
+            P_filt = P_pred
+
+        xs_pred.append(x_pred)
+        Ps_pred.append(P_pred)
+        xs_filt.append(x_filt.copy())
+        Ps_filt.append(P_filt.copy())
+
+    xs_smooth = [xs.copy() for xs in xs_filt]
+    Ps_smooth = [Ps.copy() for Ps in Ps_filt]
+
+    for t in range(len(obs) - 2, -1, -1):
+        C = Ps_filt[t] @ F.T @ np.linalg.pinv(Ps_pred[t + 1])
+        xs_smooth[t] = xs_filt[t] + C @ (xs_smooth[t + 1] - xs_pred[t + 1])
+        Ps_smooth[t] = Ps_filt[t] + C @ (Ps_smooth[t + 1] - Ps_pred[t + 1]) @ C.T
+
+    return np.asarray([state[0] for state in xs_smooth], dtype=float)
+
+
+def _estimate_measurement_var(observed: np.ndarray, cfg: PostprocessConfig) -> float:
+    if cfg.club_bayes_measurement_var is not None:
+        return max(float(cfg.club_bayes_measurement_var), 1e-6)
+
+    vals = np.asarray(observed, dtype=float)
+    if vals.size < 2:
+        return 25.0
+
+    diffs = np.diff(vals)
+    if diffs.size == 0:
+        return 25.0
+
+    mad = np.median(np.abs(diffs - np.median(diffs)))
+    sigma = 1.4826 * mad if mad > 0 else float(np.std(diffs))
+    sigma = max(sigma, 1.0)
+    return max(0.5 * sigma * sigma, 1e-6)
+
+
 def fill_missing_pose(seq: SwingSeq, *, frame_mask: np.ndarray, cfg: PostprocessConfig) -> SwingSeq:
     """
-    Optional: fill missing pose frames post-capture.
-    Typically you might NOT want to hallucinate pose; you might only smooth noisy pose.
-    Kept as a stub for future.
+    Optional placeholder for future pose filling.
     """
     return seq
 
 
-# -----------------------------
-# Provenance stamping
-# -----------------------------
 def _stamp_provenance(seq: SwingSeq, cfg: PostprocessConfig) -> None:
     extra: Dict[str, Any] = dict(seq.extra or {})
     pp = dict(extra.get("postprocess") or {})
@@ -227,6 +288,13 @@ def _stamp_provenance(seq: SwingSeq, cfg: PostprocessConfig) -> None:
     pp["pose_fill_enabled"] = bool(cfg.enable_pose_fill)
     pp["restrict_to_swing_phases"] = bool(cfg.restrict_to_swing_phases)
     pp["club_kpt_indices"] = list(cfg.club_kpt_indices)
-    pp["version"] = "v0_stub_linear+ma"  # bump when you replace with true Bayesian smoother
+    pp["bayes_model"] = "constant_velocity_kalman_rts"
+    pp["club_bayes_process_var"] = float(cfg.club_bayes_process_var)
+    pp["club_bayes_measurement_var"] = (
+        None if cfg.club_bayes_measurement_var is None else float(cfg.club_bayes_measurement_var)
+    )
+    pp["club_bayes_min_obs"] = int(cfg.club_bayes_min_obs)
+    pp["club_bayes_gating_sigma"] = float(cfg.club_bayes_gating_sigma)
+    pp["version"] = "v1_kalman_rts"
     extra["postprocess"] = pp
     seq.extra = extra

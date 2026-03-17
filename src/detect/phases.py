@@ -61,7 +61,7 @@ def detect_phases(seq: SwingSeq, cfg: Optional[PhaseConfig] = None) -> List[str]
         if frm is None:
             continue
         try:
-            head = frm[0]
+            head = frm[2]
             xs[i], ys[i] = float(head[0]), float(head[1])
         except Exception:
             continue

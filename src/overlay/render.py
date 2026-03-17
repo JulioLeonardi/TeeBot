@@ -20,6 +20,11 @@ import numpy as np
 from src.dataio.schema import SwingSeq
 
 COLOR = (255, 255, 255)
+CLUB_COLORS = [
+    (0, 128, 255),   # grip
+    (0, 200, 0),     # heel
+    (0, 255, 255),   # clubhead
+]
 
 def _draw_swing_window_bar(img, frame_idx: int, windows: List[Tuple[int, int]]):
     """
@@ -95,6 +100,37 @@ def _draw_path_cone(img, xs, ys, peak_idx: int, frame_idx: int, cone_rad_std: fl
         cv2.line(img, (x0, y0), (ax, ay), COLOR, 1, cv2.LINE_AA)
 
 
+def _draw_club_keypoints(img, seq: SwingSeq, frame_idx: int):
+    if not seq.club_kpts_px or frame_idx >= len(seq.club_kpts_px):
+        return
+
+    frm = seq.club_kpts_px[frame_idx]
+    if not frm:
+        cv2.putText(img, "club: none", (10, img.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR, 1, cv2.LINE_AA)
+        return
+
+    pts = []
+    for i, pt in enumerate(frm):
+        try:
+            x = int(round(float(pt[0])))
+            y = int(round(float(pt[1])))
+        except Exception:
+            continue
+        color = CLUB_COLORS[i % len(CLUB_COLORS)]
+        cv2.circle(img, (x, y), 5, color, -1)
+        cv2.putText(img, f"k{i}", (x + 6, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
+        pts.append((x, y))
+
+    if len(pts) >= 2:
+        for a, b in zip(pts[:-1], pts[1:]):
+            cv2.line(img, a, b, COLOR, 1, cv2.LINE_AA)
+    cv2.putText(img, "club: detected", (10, img.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR, 1, cv2.LINE_AA)
+
+
+def _draw_frame_label(img, frame_idx: int):
+    cv2.putText(img, f"frame {frame_idx}", (10, img.shape[0] - 34), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR, 1, cv2.LINE_AA)
+
+
 def render_overlay_from_seq(
     seq: SwingSeq,
     indices: Dict,
@@ -118,7 +154,7 @@ def render_overlay_from_seq(
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     out = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
 
-    # Build head xs/ys from SwingSeq club_kpts_px
+    # Build clubhead xs/ys from SwingSeq club_kpts_px
     n = seq.n_frames()
     xs = np.full(n, np.nan, dtype=float)
     ys = np.full(n, np.nan, dtype=float)
@@ -128,7 +164,7 @@ def render_overlay_from_seq(
             if frm is None:
                 continue
             try:
-                head = frm[0]
+                head = frm[2]
                 xs[i] = float(head[0])
                 ys[i] = float(head[1])
             except Exception:
@@ -165,6 +201,11 @@ def render_overlay_from_seq(
             windows = _get_windows_from_seq(seq)
             _draw_swing_window_bar(frame, frame_idx, windows)
 
+        if "club_keypoints" in overlay_markers:
+            _draw_club_keypoints(frame, seq, frame_idx)
+
+        if "frame_label" in overlay_markers:
+            _draw_frame_label(frame, frame_idx)
 
         out.write(frame)
         frame_idx += 1

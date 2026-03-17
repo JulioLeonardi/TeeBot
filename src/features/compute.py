@@ -182,9 +182,9 @@ def compute_features(seq: SwingSeq) -> FeatureBundle:
             frm = seq.club_kpts_px[i]
             if frm is None:
                 continue
-            # expected: 3 x [x,y]; head = index 0
+            # expected: 3 x [x,y]; clubhead = index 2
             try:
-                head = frm[0]
+                head = frm[2]
                 x, y = float(head[0]), float(head[1])
                 if np.isfinite(x) and np.isfinite(y):
                     xs[i], ys[i] = x, y

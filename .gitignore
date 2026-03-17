@@ -208,3 +208,5 @@ __marimo__/
 
 #Videos
 data/swing_videos
+data/interim
+data/outputs

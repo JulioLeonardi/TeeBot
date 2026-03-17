@@ -1,7 +1,11 @@
 """
 YOLO club keypoint extraction.
 
-Expected model: 3 keypoints per detection (head, mid, grip), each (x,y) in pixels.
+Expected model: 3 keypoints per detection in repo order:
+  k0 = grip start
+  k1 = heel
+  k2 = clubhead
+Each keypoint is stored as (x,y) in pixels.
 We store per-frame 3x2, or None if missing.
 """
 
@@ -11,13 +15,22 @@ import cv2
 import torch
 from typing import List, Optional, Tuple
 
+
+def _resolve_yolo_device(device: str) -> str:
+    dev = str(device).strip().lower()
+    if dev == "auto":
+        return "cuda:0" if torch.cuda.is_available() else "cpu"
+    if dev == "cuda":
+        return "cuda:0"
+    return dev
+
 def extract_club_keypoints_from_video(
     video_path: str,
     *,
     yolo_weights_path: str,
     conf: float = 0.15,
     imgsz: int = 640,
-    device: str = "cuda:0",
+    device: str = "auto",
     half: bool = True,
     chunk_size: int = 16,
     frame_stride: int = 1,    # Higher is cheaper
@@ -29,6 +42,7 @@ def extract_club_keypoints_from_video(
     Frames skipped by stride are filled with None.
     """
 
+    device = _resolve_yolo_device(device)
     print(f"[YOLO] Requested device: {device}")
     print(f"[YOLO] torch.cuda.is_available(): {torch.cuda.is_available()}")
     if torch.cuda.is_available():
@@ -37,7 +51,7 @@ def extract_club_keypoints_from_video(
     # --- device safety ---
     if device.startswith("cuda") and not torch.cuda.is_available():
         device = "cpu"
-        half = False
+    half = bool(half and device.startswith("cuda"))
 
     model = YOLO(yolo_weights_path)
 
@@ -73,7 +87,7 @@ def extract_club_keypoints_from_video(
                     imgsz=imgsz,
                     device=device,
                     half=half,
-                    verbose=True,
+                    verbose=False,
                     batch=len(frames),
                 )
 
@@ -109,7 +123,7 @@ def extract_club_keypoints_from_video(
             imgsz=imgsz,
             device=device,
             half=half,
-            verbose=True,
+            verbose=False,
             batch=len(frames),
         )
 

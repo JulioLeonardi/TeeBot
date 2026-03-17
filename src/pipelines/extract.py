@@ -8,16 +8,21 @@ This keeps the per-frame loop minimal and avoids code bloat.
 """
 
 from __future__ import annotations
+import json
 from pathlib import Path
 from typing import List, Optional, Union
+import joblib
+import numpy as np
 
 from src.dataio.schema import SwingSeq, VideoMeta, write_swingseq_json, slice_swingseq, swing_duration_s
 from src.detect.pose_mediapipe import extract_pose_landmarks_from_video
+from src.detect.pose_yolo import extract_pose_landmarks_from_video_yolo
 from src.detect.club_yolo import extract_club_keypoints_from_video
 from src.detect.sync import align_streams
 from src.detect.phases import detect_phases, phase_bounds
 from src.detect.swing_segments import find_swing_windows, SegmentConfig, drop_tail_pose_windows
 from src.pipelines.postprocess import postprocess, PostprocessConfig
+from src.features.compute import compute_features
 
 
 def _label_phases_inplace(seq: SwingSeq) -> None:
@@ -35,6 +40,46 @@ def _postprocess_swing(seq: SwingSeq, cfg: Optional[PostprocessConfig]) -> Swing
     # postprocess returns a NEW seq; safe and clean :contentReference[oaicite:1]{index=1}
     return postprocess(seq, cfg=cfg or PostprocessConfig())
 
+
+def _filter_windows_with_classifier(
+    seq: SwingSeq,
+    wins: List[tuple[int, int]],
+    *,
+    model_path: str | Path,
+    meta_path: str | Path,
+    threshold: float,
+) -> tuple[List[tuple[int, int]], dict]:
+    model = joblib.load(model_path)
+    meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+    feature_cols = list(meta.get("feature_columns") or [])
+    if not feature_cols:
+        raise ValueError("Classifier meta missing feature_columns.")
+
+    kept: List[tuple[int, int]] = []
+    scored = []
+    for s, e in wins:
+        sub = slice_swingseq(seq, s, e)
+        feats = compute_features(sub).feats
+        x = np.asarray([[float(feats.get(col, np.nan)) for col in feature_cols]], dtype=float)
+        if hasattr(model, "predict_proba"):
+            prob = float(model.predict_proba(x)[0][1])
+        elif hasattr(model, "decision_function"):
+            score = float(model.decision_function(x)[0])
+            prob = 1.0 / (1.0 + np.exp(-score))
+        else:
+            pred = int(model.predict(x)[0])
+            prob = float(pred)
+        scored.append({"start": int(s), "end": int(e), "swing_prob": prob})
+        if prob >= float(threshold):
+            kept.append((s, e))
+
+    return kept, {
+        "model_path": str(model_path),
+        "meta_path": str(meta_path),
+        "threshold": float(threshold),
+        "candidates_scored": scored,
+    }
+
 def _norm_device(d: int | str) -> str:
     # Accept common patterns: 0, 1, "cuda:0", "cuda", "cpu", -1
     if isinstance(d, int):
@@ -44,7 +89,39 @@ def _norm_device(d: int | str) -> str:
         return d
     if d == "cuda":
         return "cuda:0"
+    if d == "auto":
+        import torch
+        return "cuda:0" if torch.cuda.is_available() else "cpu"
     return d  # e.g. "cuda:1"
+
+
+def _norm_pose_device(d: int | str) -> str:
+    dev = _norm_device(d)
+    return "gpu" if dev.startswith("cuda") else dev
+
+
+def _extract_pose_stream(
+    video_path: str,
+    *,
+    pose_backend: str,
+    pose_device: int | str,
+    pose_weights_path: Optional[str],
+):
+    backend = str(pose_backend).strip().lower()
+    if backend == "mediapipe":
+        return extract_pose_landmarks_from_video(
+            video_path,
+            device=_norm_pose_device(pose_device),
+        )
+    if backend == "yolo":
+        if not pose_weights_path:
+            raise ValueError("pose_backend='yolo' requires pose_weights_path.")
+        return extract_pose_landmarks_from_video_yolo(
+            video_path,
+            pose_weights_path=pose_weights_path,
+            device=_norm_device(pose_device),
+        )
+    raise ValueError(f"Unsupported pose_backend: {pose_backend}")
 
 
 def extract_swingseq(
@@ -52,7 +129,10 @@ def extract_swingseq(
     video_path: str | Path,
     out_seq_json: str | Path,
     yolo_weights_path: Optional[str] = None,
-    yolo_device: int | str = "cuda:0",
+    pose_weights_path: Optional[str] = None,
+    yolo_device: int | str = "auto",
+    pose_device: int | str = "auto",
+    pose_backend: str = "mediapipe",
     include_pose: bool = True,
     include_club: bool = True,
 
@@ -63,6 +143,9 @@ def extract_swingseq(
     segment: bool = False,
     segment_cfg: Optional[SegmentConfig] = None,
     segment_fallback_full: bool = True,
+    segment_classifier_model: Optional[str | Path] = None,
+    segment_classifier_meta: Optional[str | Path] = None,
+    segment_classifier_threshold: float = 0.5,
 
     # Default-on postprocess (your smoothing)
     do_postprocess: bool = True,
@@ -85,9 +168,14 @@ def extract_swingseq(
     pose_lms = None
     club_kpts = None
 
-    # 1) Pose (MediaPipe)
+    # 1) Pose
     if include_pose:
-        fps_p, w_p, h_p, pose_lms = extract_pose_landmarks_from_video(video_path)
+        fps_p, w_p, h_p, pose_lms = _extract_pose_stream(
+            video_path,
+            pose_backend=pose_backend,
+            pose_device=pose_device,
+            pose_weights_path=pose_weights_path,
+        )
         fps, w, h = fps_p, w_p, h_p
 
     # 2) Club (YOLO)
@@ -130,7 +218,11 @@ def extract_swingseq(
         club_kpts_px=club_kpts,
         pose_lms=pose_lms,
         phase=None,
-        extra={},
+        extra={
+            "pose_backend": str(pose_backend),
+            "pose_device": str(pose_device),
+            "pose_weights_path": str(pose_weights_path) if pose_weights_path else None,
+        },
     )
 
     # -------------------------
@@ -159,7 +251,16 @@ def extract_swingseq(
         _label_phases_inplace(full_seq)
 
     wins, seg_meta = find_swing_windows(full_seq, cfg=segment_cfg or SegmentConfig())
-    wins = drop_tail_pose_windows(wins, full_seq.club_kpts_px, gap_frames=5, speed_thr=6.0)
+    wins = drop_tail_pose_windows(wins, full_seq, gap_frames=5, speed_thr=6.0)
+    if segment_classifier_model and segment_classifier_meta and wins:
+        wins, clf_meta = _filter_windows_with_classifier(
+            full_seq,
+            wins,
+            model_path=segment_classifier_model,
+            meta_path=segment_classifier_meta,
+            threshold=segment_classifier_threshold,
+        )
+        seg_meta["window_classifier"] = clf_meta
 
     seg_meta["windows_filtered"] = [{"start": int(s), "end": int(e)} for s, e in wins]
     seg_meta["windows"] = seg_meta["windows_filtered"]

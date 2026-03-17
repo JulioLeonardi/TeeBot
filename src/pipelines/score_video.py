@@ -48,7 +48,10 @@ def main():
     ap.add_argument("--video", required=True, help="Path to a swing video")
     ap.add_argument("--swing_id", type=int, default=1, help="Used for naming outputs")
     ap.add_argument("--yolo_weights", required=True, help="YOLOv8 keypoint weights (.pt)")
-    ap.add_argument("--yolo_device", default="0", help='Device for YOLO (e.g., "0", "cpu")')
+    ap.add_argument("--yolo_device", default="auto", help='Device for YOLO (e.g., "auto", "cuda:0", "cpu")')
+    ap.add_argument("--pose_backend", default="mediapipe", choices=["mediapipe", "yolo"], help="Pose backend")
+    ap.add_argument("--pose_weights", default=None, help="Optional pose-model weights for GPU pose backends")
+    ap.add_argument("--pose_device", default="auto", help='Device for pose backend (e.g., "auto", "cuda:0", "cpu")')
 
     ap.add_argument("--club", default="any", help="club scope for rules (any/driver/iron/...)")
     ap.add_argument("--rules", default="configs/feedback_rules.yaml")
@@ -80,7 +83,10 @@ def main():
         video_path=video,
         out_seq_json=seq_out,
         yolo_weights_path=args.yolo_weights if not args.no_club else None,
+        pose_weights_path=args.pose_weights,
         yolo_device=args.yolo_device,
+        pose_device=args.pose_device,
+        pose_backend=args.pose_backend,
         include_pose=not args.no_pose,
         include_club=not args.no_club,
         do_postprocess=not args.no_postprocess,

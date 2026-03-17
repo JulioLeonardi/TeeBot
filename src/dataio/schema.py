@@ -21,6 +21,10 @@ import copy
 
 Number = Union[int, float]
 
+CLUB_KPT_GRIP = 0
+CLUB_KPT_HEEL = 1
+CLUB_KPT_HEAD = 2
+
 
 def _isfinite(x: Any) -> bool:
     try:

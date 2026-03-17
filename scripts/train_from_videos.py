@@ -12,6 +12,11 @@ from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import IsolationForest
 import joblib
+import torch
+
+# Add project root to sys.path for module imports
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.pipelines.extract import extract_swingseq
 from src.dataio.schema import read_swingseq_json
@@ -28,12 +33,18 @@ def _ensure_feature_order(df: pd.DataFrame) -> pd.DataFrame:
     return df[id_cols + FEATURE_COLUMNS]
 
 
+import torch
+
+def _get_default_device():
+    """Get default device: cuda:0 if available, else cpu"""
+    return "cuda:0" if torch.cuda.is_available() else "cpu"
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--videos_dir", default="data/swing_videos")
     ap.add_argument("--pattern", default="*.mp4")
     ap.add_argument("--yolo_weights", default="data/yolov8_club/best.pt")
-    ap.add_argument("--device", default="cuda:0", help='YOLO device: "cuda:0", "cuda:1", or "cpu"')
+    ap.add_argument("--device", default="auto", help='YOLO device: "auto", "cuda:0", "cuda:1", or "cpu"')
     ap.add_argument("--out_seq_dir", default="data/interim/seq", help="Where to write seq JSONs")
     ap.add_argument("--features_csv", default="data/outputs/tables/features.csv")
     ap.add_argument("--model_dir", default="data/models")
@@ -74,6 +85,8 @@ def main():
             min_duration_s=args.min_dur,
             max_duration_s=args.max_dur,
             require_address_takeaway=False,
+            use_pose_motion=True,
+            min_gap_between_swings_frames=30,
         )
 
         outs = extract_swingseq(

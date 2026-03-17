@@ -2,16 +2,19 @@
 MediaPipe Pose extraction.
 
 Outputs per-frame landmarks in the canonical format:
-- 33 landmarks each as [x, y, z, visibility] in normalized coordinates (MediaPipe output)
+- 33 landmarks each as [x, y, z, visibility] in normalized coordinates.
 
-NOTE:
-- We keep normalized coords in the SwingSeq (portable across resolutions).
-- Convert to pixels only for overlays or features that explicitly want px.
+On this Windows setup, MediaPipe's Python GPU delegate is not available, so
+pose extraction falls back to the legacy CPU `solutions.pose` path even when a
+GPU is requested. The function makes that behavior explicit rather than silently
+pretending to accelerate BlazePose.
 """
 
 from __future__ import annotations
 
+import platform
 from typing import List, Optional, Tuple
+
 import cv2
 
 try:
@@ -20,20 +23,40 @@ except Exception:
     mp = None
 
 
+def _resolve_pose_device(device: str) -> str:
+    dev = str(device).strip().lower()
+    if dev == "auto":
+        return "gpu"
+    return dev
+
+
+def _warn_pose_backend(requested_device: str) -> None:
+    if requested_device == "gpu" and platform.system().lower() == "windows":
+        print("[Pose] GPU requested, but MediaPipe Python GPU delegate is not supported on Windows; using CPU fallback.")
+    elif requested_device == "gpu":
+        print("[Pose] GPU requested, but legacy MediaPipe solutions backend is active; using CPU fallback.")
+    else:
+        print(f"[Pose] Using {requested_device} backend.")
+
+
 def extract_pose_landmarks_from_video(
     video_path: str,
     *,
     min_detection_confidence: float = 0.5,
     min_tracking_confidence: float = 0.5,
+    device: str = "auto",
 ) -> Tuple[float, int, int, List[Optional[List[List[float]]]]]:
     """
     Returns (fps, w, h, pose_lms)
     where pose_lms is length N frames, each entry is either:
       - None (no pose detected)
-      - 33 x [x,y,z,vis]
+      - 33 x [x, y, z, visibility]
     """
     if mp is None:
         raise RuntimeError("mediapipe is not installed or failed to import.")
+
+    requested_device = _resolve_pose_device(device)
+    _warn_pose_backend(requested_device)
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -66,7 +89,6 @@ def extract_pose_landmarks_from_video(
 
         lm = res.pose_landmarks.landmark
         frame33: List[List[float]] = []
-        # MediaPipe Pose has 33 landmarks
         for i in range(33):
             p = lm[i]
             frame33.append([float(p.x), float(p.y), float(p.z), float(getattr(p, "visibility", 0.0))])

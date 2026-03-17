@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+# Add project root to sys.path for module imports
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.pipelines.extract import extract_swingseq
 from src.dataio.schema import read_swingseq_json
@@ -12,10 +16,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
     ap.add_argument("--yolo_weights", required=True)
+    ap.add_argument("--yolo_device", default="auto")
+    ap.add_argument("--pose_backend", default="mediapipe", choices=["mediapipe", "yolo"])
+    ap.add_argument("--pose_weights", default=None)
+    ap.add_argument("--pose_device", default="auto")
     ap.add_argument("--out_seq_dir", default="data/interim/seq")
     ap.add_argument("--out_video", default=None)
     ap.add_argument("--min_dur", type=float, default=0.6)
     ap.add_argument("--max_dur", type=float, default=2.5)
+    ap.add_argument("--segment_classifier_model", default=None)
+    ap.add_argument("--segment_classifier_meta", default=None)
+    ap.add_argument("--segment_classifier_threshold", type=float, default=0.5)
     args = ap.parse_args()
 
     video = Path(args.video)
@@ -29,7 +40,14 @@ def main():
         video_path=video,
         out_seq_json=base_seq,
         yolo_weights_path=args.yolo_weights,
+        pose_weights_path=args.pose_weights,
+        yolo_device=args.yolo_device,
+        pose_device=args.pose_device,
+        pose_backend=args.pose_backend,
         segment=True,
+        segment_classifier_model=args.segment_classifier_model,
+        segment_classifier_meta=args.segment_classifier_meta,
+        segment_classifier_threshold=args.segment_classifier_threshold,
         # keep these ON so the full seq gets segmentation meta; postprocess is irrelevant for window viz
         do_postprocess=False,
         do_phase_label=False,
