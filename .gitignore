@@ -206,7 +206,13 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-#Videos
-data/swing_videos
-data/interim
-data/outputs
+# Videos
+data/swing_videos/
+data/interim/
+data/outputs/
+
+# Large model weights and bundles
+data/yolov8_club/
+data/yolo_pose/
+data/yolov8/
+bundle/

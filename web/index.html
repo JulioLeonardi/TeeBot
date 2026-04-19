@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeeBot — Golf Swing Analysis</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #080f08;
+      --surface:   #0f1a0f;
+      --border:    #1c2e1c;
+      --g1:        #00e676;
+      --g2:        #00c853;
+      --g3:        #69f0ae;
+      --text:      #e8f5e9;
+      --muted:     #81c784;
+      --error:     #ef5350;
+      --sev-high:  #ef5350;
+      --sev-med:   #ffa726;
+      --sev-low:   #29b6f6;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Header ── */
+    header {
+      padding: 1.25rem 2rem;
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .logo {
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      background: linear-gradient(90deg, var(--g1), var(--g3));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    /* ── Main ── */
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 3rem 1.5rem 4rem;
+    }
+
+    .hero {
+      text-align: center;
+      margin-bottom: 2.5rem;
+    }
+
+    .hero h1 {
+      font-size: clamp(1.75rem, 4vw, 2.75rem);
+      font-weight: 800;
+      background: linear-gradient(135deg, var(--g1) 0%, var(--g3) 60%, #fff 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      line-height: 1.15;
+      margin-bottom: 0.75rem;
+    }
+
+    .hero p {
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+
+    /* ── Upload card ── */
+    #upload-section { width: 100%; max-width: 560px; }
+
+    #drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: 16px;
+      background: var(--surface);
+      padding: 3rem 2rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .2s, background .2s, box-shadow .2s;
+      position: relative;
+    }
+
+    #drop-zone:hover,
+    #drop-zone.drag-over {
+      border-color: var(--g2);
+      background: #0f200f;
+      box-shadow: 0 0 32px rgba(0, 200, 83, 0.15);
+    }
+
+    #drop-zone svg {
+      width: 52px;
+      height: 52px;
+      margin-bottom: 1rem;
+      opacity: .6;
+    }
+
+    #drop-zone .drop-title {
+      font-size: 1.1rem;
+      font-weight: 600;
+      margin-bottom: 0.35rem;
+    }
+
+    #drop-zone .drop-sub {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .btn {
+      display: inline-block;
+      padding: 0.65rem 1.75rem;
+      border-radius: 8px;
+      border: none;
+      font-size: 0.95rem;
+      font-weight: 700;
+      cursor: pointer;
+      background: linear-gradient(135deg, var(--g2), var(--g1));
+      color: #000;
+      transition: opacity .2s, transform .1s;
+    }
+
+    .btn:hover { opacity: .9; transform: translateY(-1px); }
+    .btn:active { transform: translateY(0); }
+
+    .btn-ghost {
+      background: transparent;
+      border: 1.5px solid var(--border);
+      color: var(--muted);
+      margin-top: 1rem;
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--g2);
+      color: var(--g1);
+    }
+
+    .hint {
+      margin-top: 1rem;
+      font-size: 0.78rem;
+      color: #4a7a4a;
+    }
+
+    /* ── Loading ── */
+    #loading-section {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 1.25rem;
+      padding: 3rem 0;
+    }
+
+    .spinner {
+      width: 52px;
+      height: 52px;
+      border: 3px solid var(--border);
+      border-top-color: var(--g1);
+      border-radius: 50%;
+      animation: spin .85s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #status-text {
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    /* ── Results ── */
+    #results-section {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      max-width: 1100px;
+      gap: 1.5rem;
+    }
+
+    .results-grid {
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      gap: 1.5rem;
+      width: 100%;
+    }
+
+    @media (max-width: 820px) {
+      .results-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Video panel */
+    .video-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #overlay-video {
+      width: 100%;
+      max-height: 70vh;
+      display: block;
+      background: #000;
+    }
+
+    /* Cues panel */
+    .cues-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .cues-panel h2 {
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: var(--g3);
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .cue-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.1rem;
+      transition: border-color .2s;
+    }
+
+    .cue-card.primary {
+      border-color: var(--g2);
+      box-shadow: 0 0 20px rgba(0, 200, 83, 0.1);
+    }
+
+    .cue-header {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      margin-bottom: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      padding: 0.2rem 0.55rem;
+      border-radius: 4px;
+      text-transform: uppercase;
+    }
+
+    .badge-primary  { background: rgba(0,200,83,.18); color: var(--g1); }
+    .badge-high     { background: rgba(239,83,80,.2);  color: var(--sev-high); }
+    .badge-med      { background: rgba(255,167,38,.2); color: var(--sev-med); }
+    .badge-low      { background: rgba(41,182,246,.2); color: var(--sev-low); }
+
+    .cue-text {
+      font-size: 0.93rem;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    .cue-meta {
+      margin-top: 0.5rem;
+      font-size: 0.78rem;
+      color: #4a7a4a;
+    }
+
+    /* Error banner */
+    #error-banner {
+      display: none;
+      background: rgba(239,83,80,.12);
+      border: 1px solid rgba(239,83,80,.35);
+      border-radius: 10px;
+      padding: 0.9rem 1.2rem;
+      color: var(--error);
+      font-size: 0.9rem;
+      max-width: 560px;
+      width: 100%;
+      text-align: center;
+    }
+
+    .no-cues {
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding: 1rem 0;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">TeeBot</div>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>AI Golf Swing Analysis</h1>
+    <p>Upload a single-swing video and get instant pose feedback</p>
+  </div>
+
+  <!-- Upload -->
+  <section id="upload-section">
+    <div id="drop-zone">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <p class="drop-title">Drop your swing video here</p>
+      <p class="drop-sub">or click to browse your files</p>
+      <button class="btn" onclick="document.getElementById('file-input').click()">Choose File</button>
+      <p class="hint">MP4 &middot; MOV &middot; Single swing &middot; Up to 50 MB</p>
+    </div>
+    <input type="file" id="file-input" accept="video/*" hidden />
+    <div id="error-banner"></div>
+  </section>
+
+  <!-- Loading -->
+  <section id="loading-section">
+    <div class="spinner"></div>
+    <p id="status-text">Uploading video…</p>
+  </section>
+
+  <!-- Results -->
+  <section id="results-section">
+    <div class="results-grid">
+      <div class="video-panel">
+        <video id="overlay-video" controls playsinline></video>
+      </div>
+      <div class="cues-panel">
+        <h2>Swing Feedback</h2>
+        <div id="cue-cards"></div>
+      </div>
+    </div>
+    <button class="btn btn-ghost" onclick="resetUI()">Analyze Another Swing</button>
+  </section>
+</main>
+
+<script>
+  const dropZone   = document.getElementById('drop-zone');
+  const fileInput  = document.getElementById('file-input');
+  const uploadSec  = document.getElementById('upload-section');
+  const loadingSec = document.getElementById('loading-section');
+  const resultsSec = document.getElementById('results-section');
+  const statusText = document.getElementById('status-text');
+  const errorBanner = document.getElementById('error-banner');
+  const cueCards   = document.getElementById('cue-cards');
+  const overlayVid = document.getElementById('overlay-video');
+
+  let pollTimer = null;
+
+  // Drag & drop
+  dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+  dropZone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropZone.classList.remove('drag-over');
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  });
+  dropZone.addEventListener('click', e => {
+    if (e.target.tagName !== 'BUTTON') fileInput.click();
+  });
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files[0]) handleFile(fileInput.files[0]);
+  });
+
+  function showError(msg) {
+    errorBanner.textContent = msg;
+    errorBanner.style.display = 'block';
+    showSection('upload');
+  }
+
+  function showSection(name) {
+    uploadSec.style.display  = name === 'upload'  ? 'block'  : 'none';
+    loadingSec.style.display = name === 'loading' ? 'flex'   : 'none';
+    resultsSec.style.display = name === 'results' ? 'flex'   : 'none';
+  }
+
+  function resetUI() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    overlayVid.src = '';
+    cueCards.innerHTML = '';
+    errorBanner.style.display = 'none';
+    fileInput.value = '';
+    showSection('upload');
+  }
+
+  async function handleFile(file) {
+    errorBanner.style.display = 'none';
+
+    if (file.size > 50 * 1024 * 1024) {
+      showError('File exceeds 50 MB. Please trim the video and try again.');
+      return;
+    }
+
+    showSection('loading');
+    statusText.textContent = 'Uploading video…';
+
+    const form = new FormData();
+    form.append('file', file);
+
+    let jobId;
+    try {
+      const res = await fetch('/analyze', { method: 'POST', body: form });
+      if (res.status === 429) { showError('Daily analysis limit reached. Try again tomorrow.'); return; }
+      if (!res.ok) { const d = await res.json().catch(() => ({})); showError(d.detail || 'Upload failed.'); return; }
+      ({ job_id: jobId } = await res.json());
+    } catch {
+      showError('Could not reach the server. Check your connection and try again.');
+      return;
+    }
+
+    statusText.textContent = 'Analyzing your swing…';
+    pollTimer = setInterval(() => pollStatus(jobId), 2000);
+  }
+
+  async function pollStatus(jobId) {
+    let job;
+    try {
+      const res = await fetch(`/status/${jobId}`);
+      if (!res.ok) return;
+      job = await res.json();
+    } catch { return; }
+
+    if (job.status === 'done') {
+      clearInterval(pollTimer); pollTimer = null;
+      renderResults(jobId, job.cues || []);
+    } else if (job.status === 'error') {
+      clearInterval(pollTimer); pollTimer = null;
+      showError('Analysis failed: ' + (job.error || 'unknown error'));
+    } else if (job.status === 'processing') {
+      statusText.textContent = 'Running pose analysis…';
+    }
+  }
+
+  function renderResults(jobId, cues) {
+    cueCards.innerHTML = '';
+
+    if (cues.length === 0) {
+      cueCards.innerHTML = '<p class="no-cues">No specific cues flagged — swing looks clean!</p>';
+    } else {
+      const sorted = [...cues].sort((a, b) => (a.priority === 'primary' ? -1 : 1));
+      sorted.forEach(cue => {
+        const card = document.createElement('div');
+        card.className = 'cue-card' + (cue.priority === 'primary' ? ' primary' : '');
+
+        const sevClass = { high: 'badge-high', med: 'badge-med', low: 'badge-low' }[cue.severity] || 'badge-low';
+
+        let meta = '';
+        if (cue.phase) meta += `Phase: ${cue.phase}`;
+        if (cue.evidence_summary) meta += (meta ? ' &middot; ' : '') + cue.evidence_summary;
+
+        card.innerHTML = `
+          <div class="cue-header">
+            ${cue.priority === 'primary' ? '<span class="badge badge-primary">Primary Focus</span>' : ''}
+            <span class="badge ${sevClass}">${cue.severity}</span>
+          </div>
+          <p class="cue-text">${cue.cue}</p>
+          ${meta ? `<p class="cue-meta">${meta}</p>` : ''}
+        `;
+        cueCards.appendChild(card);
+      });
+    }
+
+    overlayVid.src = `/result/${jobId}/video`;
+    overlayVid.load();
+    showSection('results');
+  }
+
+  showSection('upload');
+</script>
+</body>
+</html>
