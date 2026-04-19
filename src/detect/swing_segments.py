@@ -56,6 +56,7 @@ class SegmentConfig:
     require_address_setup: bool = True
     require_address_takeaway: bool = True
     address_min_run: int = 6              # frames of Address near the start
+    address_merge_gap_frames: int = 3
     takeaway_max_delay: int = 25          # must leave Address within this many frames
     address_lookback_frames: int = 45
     address_ankle_disp_norm_max: float = 0.018
@@ -87,6 +88,36 @@ class SegmentConfig:
     pose_top_rise_norm_min: float = 0.08
     pose_top_search_frames: int = 45
     pose_follow_path_body_scale: float = 0.08
+    pose_dense_enabled: bool = True
+    pose_dense_speed_quantile: float = 0.84
+    pose_dense_speed_floor_px_s: float = 180.0
+    pose_dense_min_active_frames: int = 1
+    pose_dense_merge_gap_frames: int = 10
+    pose_dense_low_speed_frac: float = 0.40
+    pose_dense_cooldown_run: int = 5
+    pose_dense_pre_top_scale: float = 0.7
+    pose_dense_top_rise_scale: float = 0.6
+    pose_dense_min_swing_frames: int = 10
+    pose_dense_min_duration_s: float = 0.35
+    pose_dense_dedupe_enabled: bool = True
+    pose_dense_dedupe_iou: float = 0.25
+    pose_dense_dedupe_overlap_frac: float = 0.60
+    pose_adaptive_routing: bool = True
+    single_swing_max_duration_s: float = 20.0
+    cut_jump_norm_thr: float = 0.16
+    cut_jump_per_min_thr: float = 80.0
+    cut_jump_q95_thr: float = 0.16
+    cut_jump_secondary_per_min_thr: float = 120.0
+    continuous_peak_quantile: float = 0.99
+    continuous_peak_floor_px_s: float = 700.0
+    continuous_peak_min_gap_s: float = 0.9
+    continuous_low_speed_frac: float = 0.35
+    continuous_cooldown_run: int = 5
+    continuous_min_swing_frames: int = 18
+    continuous_min_duration_s: float = 0.55
+    continuous_anchor_to_address: bool = True
+    continuous_busy_jump_per_min_thr: float = 40.0
+    continuous_busy_peak_quantile: float = 0.985
 
 
 def _clubhead_xy(
@@ -231,6 +262,51 @@ def _window_score(seq: SwingSeq, s: int, e: int, club_sp: np.ndarray) -> float:
     return peak * (1.0 + pose_exc)
 
 
+def _infer_pose_video_regime(seq: SwingSeq, cfg: SegmentConfig) -> Tuple[str, Dict[str, float]]:
+    fps = float(seq.meta.fps or 30.0)
+    dur_s = float(seq.n_frames()) / max(fps, 1e-6)
+    metrics: Dict[str, float] = {"duration_s": dur_s}
+
+    if dur_s <= float(cfg.single_swing_max_duration_s):
+        metrics["jump_per_min"] = 0.0
+        metrics["jump_q95"] = 0.0
+        return "single", metrics
+
+    wrist_x, wrist_y, wrist_vis = _wrist_centroid_xy(seq)
+    body_scale = _body_scale_series(seq)
+    dx = np.diff(wrist_x)
+    dy = np.diff(wrist_y)
+    jump = np.hypot(dx, dy) / np.maximum(body_scale[1:], 1.0)
+    valid = np.isfinite(jump)
+    if wrist_vis.size > 1:
+        valid = valid & wrist_vis[1:] & wrist_vis[:-1]
+    jump = jump[valid]
+    if jump.size == 0:
+        metrics["jump_per_min"] = 0.0
+        metrics["jump_q95"] = 0.0
+        return "continuous", metrics
+
+    primary_jumps = float(np.sum(jump >= float(cfg.cut_jump_norm_thr)))
+    primary_per_min = primary_jumps / max(dur_s / 60.0, 1e-6)
+    secondary_jumps = float(np.sum(jump >= 0.12))
+    secondary_per_min = secondary_jumps / max(dur_s / 60.0, 1e-6)
+    jump_q95 = float(np.quantile(jump, 0.95))
+
+    metrics["jump_per_min"] = primary_per_min
+    metrics["jump_q95"] = jump_q95
+    metrics["jump_per_min_secondary"] = secondary_per_min
+
+    if (
+        primary_per_min >= float(cfg.cut_jump_per_min_thr)
+        or (
+            jump_q95 >= float(cfg.cut_jump_q95_thr)
+            and secondary_per_min >= float(cfg.cut_jump_secondary_per_min_thr)
+        )
+    ):
+        return "cut", metrics
+    return "continuous", metrics
+
+
 def _median_body_scale(seq: SwingSeq, s: int, e: int) -> float:
     vals = [_pose_bbox_diagonal_px(seq, i) for i in range(s, e + 1)]
     vals = [v for v in vals if v > 0]
@@ -322,6 +398,69 @@ def _collapse_nearby_windows(
         kept_scores.append(score)
 
     return kept_wins
+
+
+def _window_overlap_metrics(a: Tuple[int, int], b: Tuple[int, int]) -> Tuple[int, float, float]:
+    a_s, a_e = a
+    b_s, b_e = b
+    overlap = min(a_e, b_e) - max(a_s, b_s) + 1
+    if overlap <= 0:
+        return 0, 0.0, 0.0
+    a_len = max(a_e - a_s + 1, 1)
+    b_len = max(b_e - b_s + 1, 1)
+    union = max(a_e, b_e) - min(a_s, b_s) + 1
+    iou = float(overlap) / float(max(union, 1))
+    overlap_frac = float(overlap) / float(max(min(a_len, b_len), 1))
+    return overlap, iou, overlap_frac
+
+
+def _dedupe_overlapping_windows(
+    wins: List[Tuple[int, int]],
+    scores: List[float],
+    cfg: SegmentConfig,
+) -> Tuple[List[Tuple[int, int]], List[float]]:
+    if not wins or not cfg.pose_dense_dedupe_enabled:
+        return wins, scores
+
+    ordered = sorted(zip(wins, scores), key=lambda x: (x[0][0], x[0][1]))
+    clusters: List[List[Tuple[Tuple[int, int], float]]] = []
+
+    for win, score in ordered:
+        if not clusters:
+            clusters.append([(win, score)])
+            continue
+
+        cluster = clusters[-1]
+        should_merge = False
+        for prev_win, _ in cluster:
+            overlap, iou, overlap_frac = _window_overlap_metrics(prev_win, win)
+            if overlap > 0 and (
+                iou >= float(cfg.pose_dense_dedupe_iou)
+                or overlap_frac >= float(cfg.pose_dense_dedupe_overlap_frac)
+            ):
+                should_merge = True
+                break
+
+        if should_merge:
+            cluster.append((win, score))
+        else:
+            clusters.append([(win, score)])
+
+    kept_wins: List[Tuple[int, int]] = []
+    kept_scores: List[float] = []
+    for cluster in clusters:
+        best_win, best_score = max(
+            cluster,
+            key=lambda item: (
+                float(item[1]),
+                item[0][1] - item[0][0],
+                -item[0][0],
+            ),
+        )
+        kept_wins.append(best_win)
+        kept_scores.append(float(best_score))
+
+    return kept_wins, kept_scores
 
 
 def _speed_px_s(xs: np.ndarray, ys: np.ndarray, fps: float) -> np.ndarray:
@@ -476,6 +615,26 @@ def _club_down_address_mask(seq: SwingSeq, cfg: SegmentConfig, body_scale: np.nd
     return mask
 
 
+def _close_bool_gaps(mask: np.ndarray, max_gap: int) -> np.ndarray:
+    out = np.asarray(mask, dtype=bool).copy()
+    if max_gap <= 0 or out.size == 0:
+        return out
+
+    i = 0
+    n = out.size
+    while i < n:
+        if out[i]:
+            i += 1
+            continue
+        s = i
+        while i < n and not out[i]:
+            i += 1
+        e = i - 1
+        if s > 0 and i < n and (e - s + 1) <= max_gap and out[s - 1] and out[i]:
+            out[s : e + 1] = True
+    return out
+
+
 def _address_mask(seq: SwingSeq, cfg: SegmentConfig, club_sp: np.ndarray, hand_gate: np.ndarray) -> np.ndarray:
     n = seq.n_frames()
     if n == 0:
@@ -495,7 +654,8 @@ def _address_mask(seq: SwingSeq, cfg: SegmentConfig, club_sp: np.ndarray, hand_g
         & (club_norm <= float(cfg.address_club_disp_norm_max))
     )
     club_down = _club_down_address_mask(seq, cfg, body_scale)
-    return stationary & np.asarray(hand_gate, dtype=bool) & club_down
+    mask = stationary & np.asarray(hand_gate, dtype=bool) & club_down
+    return _close_bool_gaps(mask, int(cfg.address_merge_gap_frames))
 
 
 def _recent_address_run_start(address_mask: np.ndarray, start_idx: int, cfg: SegmentConfig) -> Optional[int]:
@@ -765,6 +925,226 @@ def _passes_swing_progression(
         and metrics["post_peak_slow_frac"] >= float(cfg.min_post_peak_slow_frac)
     )
     return ok, metrics
+
+
+def _find_recent_address_run(
+    address_runs: List[Tuple[int, int]],
+    active_start: int,
+    cfg: SegmentConfig,
+) -> Optional[Tuple[int, int]]:
+    for addr_s, addr_e in reversed(address_runs):
+        if addr_e > active_start:
+            continue
+        if (active_start - addr_e) <= int(max(cfg.address_lookback_frames, cfg.pose_top_search_frames)):
+            return (addr_s, addr_e)
+        break
+    return None
+
+
+def _pose_dense_window(
+    seq: SwingSeq,
+    active_s: int,
+    active_e: int,
+    search_end: int,
+    wrist_x: np.ndarray,
+    wrist_y: np.ndarray,
+    wrist_sp: np.ndarray,
+    body_scale: np.ndarray,
+    cfg: SegmentConfig,
+    *,
+    recent_address: Optional[Tuple[int, int]] = None,
+) -> Optional[Tuple[int, int, float]]:
+    if active_e <= active_s or active_s >= len(wrist_sp):
+        return None
+
+    fps = float(seq.meta.fps or 30.0)
+    peak_pose = float(np.max(wrist_sp[active_s : active_e + 1])) if wrist_sp.size else 0.0
+    low_thr = max(float(cfg.pose_speed_floor_px_s), peak_pose * float(cfg.pose_dense_low_speed_frac))
+
+    pre_s = active_s
+    cooldown = 0
+    for idx in range(active_s - 1, -1, -1):
+        if wrist_sp[idx] <= low_thr:
+            cooldown += 1
+            if cooldown >= int(max(cfg.pose_dense_cooldown_run, 3)):
+                pre_s = idx + cooldown
+                break
+        else:
+            cooldown = 0
+            pre_s = idx
+
+    if recent_address is not None:
+        pre_s = min(pre_s, int(recent_address[0]))
+
+    follow_end = min(int(search_end), len(wrist_sp) - 1)
+    cooldown = 0
+    for idx in range(active_e + 1, follow_end + 1):
+        if wrist_sp[idx] <= low_thr:
+            cooldown += 1
+            if cooldown >= int(max(cfg.pose_dense_cooldown_run, 3)):
+                follow_end = idx - cooldown + 1
+                break
+        else:
+            cooldown = 0
+
+    s = max(0, int(pre_s) - int(cfg.pad_frames))
+    e = min(len(wrist_sp) - 1, int(follow_end) + int(max(cfg.pad_frames // 2, 2)))
+    dur = float(e - s) / max(fps, 1e-6)
+    min_duration_s = min(float(cfg.min_duration_s), float(cfg.pose_dense_min_duration_s))
+    min_swing_frames = min(int(cfg.min_swing_frames), int(cfg.pose_dense_min_swing_frames))
+    if dur < min_duration_s or dur > float(cfg.max_duration_s):
+        return None
+    if (e - s + 1) < min_swing_frames:
+        return None
+    if peak_pose < float(cfg.min_peak_pose_speed_px_s):
+        return None
+
+    xs = np.asarray(wrist_x[s : e + 1], dtype=float)
+    ys = np.asarray(wrist_y[s : e + 1], dtype=float)
+    finite = np.isfinite(xs) & np.isfinite(ys)
+    if finite.sum() < int(max(cfg.pose_dense_min_active_frames + 2, 5)):
+        return None
+    scale = max(float(np.nanmedian(body_scale[s : e + 1])), 1.0)
+    excursion = float(np.hypot(np.nanmax(xs) - np.nanmin(xs), np.nanmax(ys) - np.nanmin(ys))) / scale
+    if excursion < float(cfg.pose_takeaway_disp_norm_min):
+        return None
+
+    score = peak_pose * (1.0 + excursion)
+    return (s, e, score)
+
+
+def _pose_dense_windows(
+    seq: SwingSeq,
+    wrist_x: np.ndarray,
+    wrist_y: np.ndarray,
+    wrist_sp: np.ndarray,
+    body_scale: np.ndarray,
+    address_runs: List[Tuple[int, int]],
+    cfg: SegmentConfig,
+) -> List[Tuple[int, int, float]]:
+    if not cfg.pose_dense_enabled or wrist_sp.size == 0:
+        return []
+
+    dense_thr = max(
+        float(cfg.pose_dense_speed_floor_px_s),
+        float(np.quantile(wrist_sp, cfg.pose_dense_speed_quantile)) if wrist_sp.size else 0.0,
+    )
+    active = wrist_sp >= dense_thr
+    runs = [(s, e) for s, e in _runs(active) if (e - s + 1) >= int(cfg.pose_dense_min_active_frames)]
+    runs = _merge(runs, int(cfg.pose_dense_merge_gap_frames))
+
+    out: List[Tuple[int, int, float]] = []
+    for run_idx, (active_s, active_e) in enumerate(runs):
+        search_end = runs[run_idx + 1][0] - 1 if run_idx + 1 < len(runs) else (len(wrist_sp) - 1)
+        recent_address = _find_recent_address_run(address_runs, active_s, cfg)
+        finalized = _pose_dense_window(
+            seq=seq,
+            active_s=active_s,
+            active_e=active_e,
+            search_end=search_end,
+            wrist_x=wrist_x,
+            wrist_y=wrist_y,
+            wrist_sp=wrist_sp,
+            body_scale=body_scale,
+            cfg=cfg,
+            recent_address=recent_address,
+        )
+        if finalized is not None:
+            out.append(finalized)
+    return out
+
+
+def _pose_continuous_peak_windows(
+    seq: SwingSeq,
+    wrist_x: np.ndarray,
+    wrist_y: np.ndarray,
+    wrist_sp: np.ndarray,
+    body_scale: np.ndarray,
+    address_runs: List[Tuple[int, int]],
+    cfg: SegmentConfig,
+    *,
+    peak_quantile_override: Optional[float] = None,
+) -> List[Tuple[int, int, float]]:
+    if wrist_sp.size < 3:
+        return []
+
+    fps = float(seq.meta.fps or 30.0)
+    peak_quantile = float(cfg.continuous_peak_quantile if peak_quantile_override is None else peak_quantile_override)
+    peak_thr = max(
+        float(cfg.continuous_peak_floor_px_s),
+        float(np.quantile(wrist_sp, peak_quantile)) if wrist_sp.size else 0.0,
+    )
+    min_gap_frames = max(int(round(float(cfg.continuous_peak_min_gap_s) * fps)), 1)
+
+    candidates: List[int] = []
+    for idx in range(1, len(wrist_sp) - 1):
+        val = float(wrist_sp[idx])
+        if val < peak_thr:
+            continue
+        if val >= float(wrist_sp[idx - 1]) and val >= float(wrist_sp[idx + 1]):
+            candidates.append(idx)
+
+    peaks: List[int] = []
+    for idx in candidates:
+        if not peaks or idx - peaks[-1] >= min_gap_frames:
+            peaks.append(idx)
+        elif wrist_sp[idx] > wrist_sp[peaks[-1]]:
+            peaks[-1] = idx
+
+    out: List[Tuple[int, int, float]] = []
+    for peak_idx in peaks:
+        low_thr = max(float(cfg.pose_speed_floor_px_s), float(wrist_sp[peak_idx]) * float(cfg.continuous_low_speed_frac))
+        start = peak_idx
+        cooldown = 0
+        while start > 0:
+            start -= 1
+            if wrist_sp[start] <= low_thr:
+                cooldown += 1
+                if cooldown >= int(max(cfg.continuous_cooldown_run, 3)):
+                    start += cooldown
+                    break
+            else:
+                cooldown = 0
+
+        end = peak_idx
+        cooldown = 0
+        while end + 1 < len(wrist_sp):
+            end += 1
+            if wrist_sp[end] <= low_thr:
+                cooldown += 1
+                if cooldown >= int(max(cfg.continuous_cooldown_run, 3)):
+                    end -= cooldown
+                    break
+            else:
+                cooldown = 0
+
+        if cfg.continuous_anchor_to_address:
+            recent_address = _find_recent_address_run(address_runs, start, cfg)
+            if recent_address is not None:
+                start = min(start, int(recent_address[0]))
+
+        s = max(0, int(start) - int(cfg.pad_frames))
+        e = min(len(wrist_sp) - 1, int(end) + int(max(cfg.pad_frames // 2, 2)))
+        dur = float(e - s) / max(fps, 1e-6)
+        if dur < float(cfg.continuous_min_duration_s) or dur > float(cfg.max_duration_s):
+            continue
+        if (e - s + 1) < int(cfg.continuous_min_swing_frames):
+            continue
+
+        xs = np.asarray(wrist_x[s : e + 1], dtype=float)
+        ys = np.asarray(wrist_y[s : e + 1], dtype=float)
+        finite = np.isfinite(xs) & np.isfinite(ys)
+        if finite.sum() < 5:
+            continue
+        scale = max(float(np.nanmedian(body_scale[s : e + 1])), 1.0)
+        excursion = float(np.hypot(np.nanmax(xs) - np.nanmin(xs), np.nanmax(ys) - np.nanmin(ys))) / scale
+        if excursion < float(cfg.pose_takeaway_disp_norm_min):
+            continue
+
+        score = float(wrist_sp[peak_idx]) * (1.0 + excursion)
+        out.append((s, e, score))
+
+    return out
 
 
 def _pose_progression_window(
@@ -1051,6 +1431,11 @@ def find_swing_windows(
         return [], {"reason": "empty"}
 
     use_pose_primary = str(cfg.primary_signal).strip().lower() == "pose"
+    pose_regime = "unknown"
+    pose_regime_metrics: Dict[str, float] = {}
+    if use_pose_primary and cfg.pose_adaptive_routing:
+        pose_regime, pose_regime_metrics = _infer_pose_video_regime(seq, cfg)
+
     hand_gate = _hand_gate_mask(seq, cfg)
     xs, ys, vis = _clubhead_xy(seq, valid_mask=hand_gate)
     vis_frac = float(np.mean(vis)) if n else 0.0
@@ -1082,14 +1467,6 @@ def find_swing_windows(
         wrist_x, wrist_y, wrist_vis = _wrist_centroid_xy(seq)
         wrist_sp = _speed_px_s(wrist_x, wrist_y, fps)
         body_scale = _body_scale_series(seq)
-        if not address_runs:
-            return [], {
-                "reason": "no_pose_address_runs",
-                "club_visible_frac": vis_frac,
-                "hand_gate_keep_frac": float(np.mean(hand_gate)) if hand_gate.size else 0.0,
-                "address_keep_frac": float(np.mean(address_mask)) if address_mask.size else 0.0,
-            }
-
         for run_idx, (addr_s, addr_e) in enumerate(address_runs):
             next_addr_s = address_runs[run_idx + 1][0] if run_idx + 1 < len(address_runs) else (n - 1)
             finalized = _pose_progression_window(
@@ -1108,6 +1485,51 @@ def find_swing_windows(
             s2, e2, score = finalized
             padded.append((s2, e2))
             padded_scores.append(score)
+
+        allow_dense_pose = bool(cfg.pose_dense_enabled)
+        if cfg.pose_adaptive_routing:
+            if pose_regime == "single":
+                allow_dense_pose = not padded
+            elif pose_regime == "cut":
+                allow_dense_pose = True
+            elif pose_regime == "continuous":
+                allow_dense_pose = False
+        if pose_regime == "continuous" and cfg.pose_adaptive_routing:
+            continuous_peak_quantile = float(cfg.continuous_peak_quantile)
+            if float(pose_regime_metrics.get("jump_per_min", 0.0)) >= float(cfg.continuous_busy_jump_per_min_thr):
+                continuous_peak_quantile = float(cfg.continuous_busy_peak_quantile)
+            for s2, e2, score in _pose_continuous_peak_windows(
+                seq=seq,
+                wrist_x=wrist_x,
+                wrist_y=wrist_y,
+                wrist_sp=wrist_sp,
+                body_scale=body_scale,
+                address_runs=address_runs,
+                cfg=cfg,
+                peak_quantile_override=continuous_peak_quantile,
+            ):
+                padded.append((s2, e2))
+                padded_scores.append(score)
+        elif allow_dense_pose:
+            for s2, e2, score in _pose_dense_windows(
+                seq=seq,
+                wrist_x=wrist_x,
+                wrist_y=wrist_y,
+                wrist_sp=wrist_sp,
+                body_scale=body_scale,
+                address_runs=address_runs,
+                cfg=cfg,
+            ):
+                padded.append((s2, e2))
+                padded_scores.append(score)
+
+        if not padded:
+            return [], {
+                "reason": "no_pose_windows",
+                "club_visible_frac": vis_frac,
+                "hand_gate_keep_frac": float(np.mean(hand_gate)) if hand_gate.size else 0.0,
+                "address_keep_frac": float(np.mean(address_mask)) if address_mask.size else 0.0,
+            }
     elif address_runs:
         for run_idx, (addr_s, addr_e) in enumerate(address_runs):
             next_addr_s = address_runs[run_idx + 1][0] if run_idx + 1 < len(address_runs) else (n - 1)
@@ -1179,15 +1601,26 @@ def find_swing_windows(
             padded.append((s2, e2))
             padded_scores.append(score)
 
+    dense_pose_mode = bool(
+        use_pose_primary
+        and cfg.pose_dense_enabled
+        and vis_frac < float(cfg.min_club_visible_frac)
+        and (not cfg.pose_adaptive_routing or pose_regime == "cut")
+    )
+    collapse_cooldown = 0 if dense_pose_mode else int(cfg.same_swing_cooldown_frames)
+    min_gap_frames = 0 if dense_pose_mode else int(cfg.min_gap_between_swings_frames)
+
     if padded_scores:
-        padded = _collapse_nearby_windows(padded, padded_scores, int(cfg.same_swing_cooldown_frames))
+        if dense_pose_mode:
+            padded, padded_scores = _dedupe_overlapping_windows(padded, padded_scores, cfg)
+        padded = _collapse_nearby_windows(padded, padded_scores, collapse_cooldown)
         padded_scores = [_window_score(seq, s, e, club_sp) for s, e in padded]
 
-    if cfg.min_gap_between_swings_frames > 0:
+    if min_gap_frames > 0:
         filtered: List[Tuple[int, int]] = []
         filtered_scores: List[float] = []
         for (s, e), score in sorted(zip(padded, padded_scores), key=lambda x: x[0][0]):
-            if not filtered or s - filtered[-1][1] >= cfg.min_gap_between_swings_frames:
+            if not filtered or s - filtered[-1][1] >= min_gap_frames:
                 filtered.append((s, e))
                 filtered_scores.append(score)
             elif score > filtered_scores[-1]:
@@ -1196,8 +1629,8 @@ def find_swing_windows(
         padded = filtered
         padded_scores = filtered_scores
 
-    if cfg.same_swing_cooldown_frames > 0:
-        padded = _collapse_nearby_windows(padded, padded_scores, cfg.same_swing_cooldown_frames)
+    if collapse_cooldown > 0:
+        padded = _collapse_nearby_windows(padded, padded_scores, collapse_cooldown)
 
     meta = {
         "primary_signal": cfg.primary_signal,
@@ -1224,6 +1657,7 @@ def find_swing_windows(
         "min_arc_path_body_scale": cfg.min_arc_path_body_scale,
         "require_address_setup": cfg.require_address_setup,
         "address_min_run": cfg.address_min_run,
+        "address_merge_gap_frames": cfg.address_merge_gap_frames,
         "address_lookback_frames": cfg.address_lookback_frames,
         "address_ankle_disp_norm_max": cfg.address_ankle_disp_norm_max,
         "address_wrist_disp_norm_max": cfg.address_wrist_disp_norm_max,
@@ -1254,6 +1688,32 @@ def find_swing_windows(
         "pose_top_rise_norm_min": cfg.pose_top_rise_norm_min,
         "pose_top_search_frames": cfg.pose_top_search_frames,
         "pose_follow_path_body_scale": cfg.pose_follow_path_body_scale,
+        "pose_dense_enabled": cfg.pose_dense_enabled,
+        "pose_dense_speed_quantile": cfg.pose_dense_speed_quantile,
+        "pose_dense_speed_floor_px_s": cfg.pose_dense_speed_floor_px_s,
+        "pose_dense_min_active_frames": cfg.pose_dense_min_active_frames,
+        "pose_dense_merge_gap_frames": cfg.pose_dense_merge_gap_frames,
+        "pose_dense_low_speed_frac": cfg.pose_dense_low_speed_frac,
+        "pose_dense_cooldown_run": cfg.pose_dense_cooldown_run,
+        "pose_dense_min_swing_frames": cfg.pose_dense_min_swing_frames,
+        "pose_dense_min_duration_s": cfg.pose_dense_min_duration_s,
+        "pose_dense_dedupe_enabled": cfg.pose_dense_dedupe_enabled,
+        "pose_dense_dedupe_iou": cfg.pose_dense_dedupe_iou,
+        "pose_dense_dedupe_overlap_frac": cfg.pose_dense_dedupe_overlap_frac,
+        "pose_adaptive_routing": cfg.pose_adaptive_routing,
+        "pose_video_regime": pose_regime,
+        "pose_regime_metrics": pose_regime_metrics,
+        "continuous_peak_quantile": cfg.continuous_peak_quantile,
+        "continuous_peak_floor_px_s": cfg.continuous_peak_floor_px_s,
+        "continuous_peak_min_gap_s": cfg.continuous_peak_min_gap_s,
+        "continuous_low_speed_frac": cfg.continuous_low_speed_frac,
+        "continuous_cooldown_run": cfg.continuous_cooldown_run,
+        "continuous_min_swing_frames": cfg.continuous_min_swing_frames,
+        "continuous_min_duration_s": cfg.continuous_min_duration_s,
+        "continuous_anchor_to_address": cfg.continuous_anchor_to_address,
+        "continuous_busy_jump_per_min_thr": cfg.continuous_busy_jump_per_min_thr,
+        "continuous_busy_peak_quantile": cfg.continuous_busy_peak_quantile,
+        "dense_pose_mode": dense_pose_mode,
         "windows": [{"start": int(s), "end": int(e)} for s, e in padded],
     }
     return padded, meta

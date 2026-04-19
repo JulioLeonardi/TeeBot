@@ -7,6 +7,10 @@ from src.detect.swing_segments import (
     SegmentConfig,
     _address_mask,
     _collapse_nearby_windows,
+    _dedupe_overlapping_windows,
+    _infer_pose_video_regime,
+    _pose_continuous_peak_windows,
+    _pose_dense_windows,
     _pose_progression_window,
     _passes_swing_progression,
     _speed_px_s,
@@ -75,6 +79,20 @@ class TestSwingSegmentationHandGate(unittest.TestCase):
         out = _collapse_nearby_windows(wins, scores, cooldown=40)
 
         self.assertEqual(out, [(175, 210), (400, 450)])
+
+    def test_dedupe_overlapping_windows_keeps_strongest_overlap_cluster(self) -> None:
+        wins = [(1416, 1473), (1416, 1458), (1416, 1484), (1533, 1584)]
+        scores = [9000.0, 7000.0, 8200.0, 5000.0]
+        cfg = SegmentConfig(
+            pose_dense_dedupe_enabled=True,
+            pose_dense_dedupe_iou=0.25,
+            pose_dense_dedupe_overlap_frac=0.6,
+        )
+
+        kept_wins, kept_scores = _dedupe_overlapping_windows(wins, scores, cfg)
+
+        self.assertEqual(kept_wins, [(1416, 1473), (1533, 1584)])
+        self.assertEqual(kept_scores, [9000.0, 5000.0])
 
     def test_arc_metrics_prefer_curved_path_over_straight_line(self) -> None:
         curved_x = np.array([0.0, 1.0, 2.0, 2.0, 1.0, 0.0], dtype=float)
@@ -280,6 +298,101 @@ class TestSwingSegmentationHandGate(unittest.TestCase):
         out = _pose_progression_window(seq, 0, 2, len(wrist_x) - 1, wrist_x, wrist_y, wrist_sp, body_scale, cfg)
 
         self.assertIsNotNone(out)
+
+    def test_pose_dense_windows_recovers_swing_without_clean_address_run(self) -> None:
+        wrist_path = []
+        wrist_path.extend([(0.50, 0.70)] * 4)
+        wrist_path.extend([(0.52, 0.66), (0.56, 0.58), (0.61, 0.48)])
+        wrist_path.extend([(0.57, 0.56), (0.51, 0.70), (0.47, 0.82)])
+        wrist_path.extend([(0.49, 0.78), (0.53, 0.74), (0.56, 0.72)])
+        wrist_path.extend([(0.56, 0.72)] * 4)
+
+        pose_frames = []
+        for wx, wy in wrist_path:
+            frame = _pose_frame((wx, wy), (0.35, 0.25, 0.65, 0.85))
+            frame[27] = [0.44, 0.88, 0.0, 1.0]
+            frame[28] = [0.56, 0.88, 0.0, 1.0]
+            frame[29] = [0.44, 0.89, 0.0, 1.0]
+            frame[30] = [0.56, 0.89, 0.0, 1.0]
+            frame[31] = [0.44, 0.90, 0.0, 1.0]
+            frame[32] = [0.56, 0.90, 0.0, 1.0]
+            pose_frames.append(frame)
+
+        seq = SwingSeq(
+            meta=VideoMeta(fps=30.0, w=1000, h=1000, src="dense.mp4"),
+            frame_idx=list(range(len(pose_frames))),
+            club_kpts_px=None,
+            pose_lms=pose_frames,
+        )
+        wrist_x = np.array([pt[0] * 1000.0 for pt in wrist_path], dtype=float)
+        wrist_y = np.array([pt[1] * 1000.0 for pt in wrist_path], dtype=float)
+        wrist_sp = _speed_px_s(wrist_x, wrist_y, 30.0)
+        body_scale = np.full(len(wrist_x), 800.0, dtype=float)
+        cfg = SegmentConfig(
+            primary_signal="pose",
+            min_swing_frames=8,
+            min_duration_s=0.0,
+            min_peak_pose_speed_px_s=150.0,
+            pose_dense_enabled=True,
+            pose_dense_speed_quantile=0.7,
+            pose_dense_speed_floor_px_s=120.0,
+            pose_dense_merge_gap_frames=6,
+            pose_dense_min_active_frames=2,
+            pose_dense_low_speed_frac=0.30,
+            pose_follow_path_body_scale=0.02,
+            min_post_peak_slow_frac=0.0,
+        )
+
+        out = _pose_dense_windows(seq, wrist_x, wrist_y, wrist_sp, body_scale, [], cfg)
+
+        self.assertEqual(len(out), 1)
+        s, e, _ = out[0]
+        self.assertLessEqual(s, 4)
+        self.assertGreaterEqual(e, 12)
+
+    def test_infer_pose_video_regime_marks_short_clip_as_single(self) -> None:
+        pose_frames = [_pose_frame((0.5, 0.7), (0.35, 0.25, 0.65, 0.85)) for _ in range(30)]
+        seq = SwingSeq(
+            meta=VideoMeta(fps=30.0, w=1000, h=1000, src="short.mp4"),
+            frame_idx=list(range(len(pose_frames))),
+            club_kpts_px=None,
+            pose_lms=pose_frames,
+        )
+
+        regime, metrics = _infer_pose_video_regime(seq, SegmentConfig())
+
+        self.assertEqual(regime, "single")
+        self.assertLess(metrics["duration_s"], 20.0)
+
+    def test_pose_continuous_peak_windows_returns_one_window_per_peak_cluster(self) -> None:
+        wrist_path = [(0.50, 0.70)] * 20
+        wrist_path += [(0.52, 0.66), (0.56, 0.58), (0.60, 0.48), (0.56, 0.58), (0.50, 0.72)]
+        wrist_path += [(0.50, 0.72)] * 25
+        wrist_path += [(0.51, 0.68), (0.55, 0.60), (0.59, 0.50), (0.55, 0.61), (0.50, 0.73)]
+        wrist_path += [(0.50, 0.73)] * 20
+
+        pose_frames = [_pose_frame((wx, wy), (0.35, 0.25, 0.65, 0.85)) for wx, wy in wrist_path]
+        seq = SwingSeq(
+            meta=VideoMeta(fps=30.0, w=1000, h=1000, src="continuous.mp4"),
+            frame_idx=list(range(len(pose_frames))),
+            club_kpts_px=None,
+            pose_lms=pose_frames,
+        )
+        wrist_x = np.array([pt[0] * 1000.0 for pt in wrist_path], dtype=float)
+        wrist_y = np.array([pt[1] * 1000.0 for pt in wrist_path], dtype=float)
+        wrist_sp = _speed_px_s(wrist_x, wrist_y, 30.0)
+        body_scale = np.full(len(wrist_x), 800.0, dtype=float)
+        cfg = SegmentConfig(
+            continuous_peak_quantile=0.9,
+            continuous_peak_floor_px_s=200.0,
+            continuous_peak_min_gap_s=0.8,
+            continuous_min_swing_frames=10,
+            continuous_min_duration_s=0.0,
+        )
+
+        out = _pose_continuous_peak_windows(seq, wrist_x, wrist_y, wrist_sp, body_scale, [], cfg)
+
+        self.assertEqual(len(out), 2)
 
 
 if __name__ == "__main__":

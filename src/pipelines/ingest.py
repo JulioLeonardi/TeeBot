@@ -16,8 +16,9 @@ import numpy as np
 import pandas as pd
 
 from src.dataio.schema import read_swingseq_json
-from src.features import compute_features
+from src.feedback.phase_assessment import estimate_phase_assessment, focus_swing_seq
 from src.features.columns import FEATURE_COLUMNS
+from src.features.compute import compute_features
 
 
 def _iter_seq_paths(seq_glob: str) -> List[Path]:
@@ -48,6 +49,7 @@ def main():
     ap.add_argument("--out_csv", required=True, help="Output CSV path for features")
     ap.add_argument("--out_parquet", default=None, help="Optional Parquet output path")
     ap.add_argument("--strict", action="store_true", help="Fail on invalid seq JSON instead of skipping")
+    ap.add_argument("--no_focus_swing_motion", action="store_true", help="Do not crop single-swing motion before feature extraction")
     args = ap.parse_args()
 
     seq_paths = _iter_seq_paths(args.seq_glob)
@@ -58,12 +60,21 @@ def main():
     for p in seq_paths:
         try:
             seq = read_swingseq_json(p, strict=True)
+            raw_bundle = compute_features(seq)
+            if not args.no_focus_swing_motion:
+                phase_assessment = estimate_phase_assessment(seq, raw_bundle.feats)
+                seq, focus_window = focus_swing_seq(seq, raw_bundle.feats, phase_assessment=phase_assessment)
+            else:
+                focus_window = None
             bundle = compute_features(seq)
             feats = dict(bundle.feats)
 
             # identifiers
             feats["swing_id"] = p.stem
             feats["src_video"] = str(seq.meta.src or "")
+            if focus_window:
+                feats["focus_window_start"] = int(focus_window["start"])
+                feats["focus_window_end"] = int(focus_window["end"])
 
             rows.append(feats)
         except Exception as e:

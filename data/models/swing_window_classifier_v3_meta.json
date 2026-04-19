@@ -1,0 +1,72 @@
+{
+  "feature_columns": [
+    "w",
+    "h",
+    "fps",
+    "frames",
+    "duration_s",
+    "total_path_h",
+    "horiz_range_h",
+    "vert_range_h",
+    "apex_height_h",
+    "mean_speed_hps",
+    "peak_speed_hps",
+    "speed_bias_peak_over_mean",
+    "exit_heading_std_postimpact",
+    "frames_address",
+    "frames_backswing",
+    "frames_top",
+    "frames_downswing",
+    "frames_follow",
+    "tempo_ratio_bd",
+    "pause_top_s",
+    "pose_visible_frac",
+    "hip_sway_x_w",
+    "hip_sway_y_h",
+    "shoulder_sway_x_w",
+    "spine_angle_change_deg",
+    "pelvis_tilt_change_deg",
+    "shoulder_turn_change_deg",
+    "head_stability_x_w",
+    "head_stability_y_h"
+  ],
+  "labels_csvs": [
+    "data\\outputs\\tables\\eddie_poseonly_labels.csv",
+    "data\\outputs\\tables\\eddie_poseonly_cls_labels_round2.csv",
+    "data\\outputs\\tables\\xander_poseprop_labels.csv",
+    "data\\outputs\\tables\\xander_poseprop_followthrough_aug_corrected.csv",
+    "data\\outputs\\tables\\eddie_poseloose_labels_corrected.csv",
+    "data\\outputs\\tables\\xander_poseloose_labels_corrected.csv"
+  ],
+  "metrics": {
+    "samples": 85,
+    "holdout_accuracy": 0.8181818181818182,
+    "classification_report": {
+      "0": {
+        "precision": 0.8333333333333334,
+        "recall": 0.8333333333333334,
+        "f1-score": 0.8333333333333334,
+        "support": 12.0
+      },
+      "1": {
+        "precision": 0.8,
+        "recall": 0.8,
+        "f1-score": 0.8,
+        "support": 10.0
+      },
+      "accuracy": 0.8181818181818182,
+      "macro avg": {
+        "precision": 0.8166666666666667,
+        "recall": 0.8166666666666667,
+        "f1-score": 0.8166666666666667,
+        "support": 22.0
+      },
+      "weighted avg": {
+        "precision": 0.8181818181818182,
+        "recall": 0.8181818181818182,
+        "f1-score": 0.8181818181818182,
+        "support": 22.0
+      }
+    }
+  }
+}

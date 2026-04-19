@@ -59,6 +59,34 @@ def _filter_windows_with_classifier(
     scored = []
     for s, e in wins:
         sub = slice_swingseq(seq, s, e)
+        club_visible_frac = 0.0
+        if sub.club_kpts_px:
+            valid = 0
+            for frm in sub.club_kpts_px:
+                if frm is None:
+                    continue
+                try:
+                    head = frm[2]
+                    if np.isfinite(float(head[0])) and np.isfinite(float(head[1])):
+                        valid += 1
+                except Exception:
+                    continue
+            club_visible_frac = float(valid) / float(max(1, len(sub.club_kpts_px)))
+
+        if club_visible_frac < 0.05:
+            kept.append((s, e))
+            scored.append(
+                {
+                    "start": int(s),
+                    "end": int(e),
+                    "swing_prob": None,
+                    "classifier_skipped": True,
+                    "skip_reason": "insufficient_club_visibility",
+                    "club_visible_frac": club_visible_frac,
+                }
+            )
+            continue
+
         feats = compute_features(sub).feats
         x = np.asarray([[float(feats.get(col, np.nan)) for col in feature_cols]], dtype=float)
         if hasattr(model, "predict_proba"):
@@ -69,7 +97,15 @@ def _filter_windows_with_classifier(
         else:
             pred = int(model.predict(x)[0])
             prob = float(pred)
-        scored.append({"start": int(s), "end": int(e), "swing_prob": prob})
+        scored.append(
+            {
+                "start": int(s),
+                "end": int(e),
+                "swing_prob": prob,
+                "classifier_skipped": False,
+                "club_visible_frac": club_visible_frac,
+            }
+        )
         if prob >= float(threshold):
             kept.append((s, e))
 

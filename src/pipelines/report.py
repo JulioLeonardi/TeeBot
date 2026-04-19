@@ -9,27 +9,24 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
-from typing import List, Tuple, Optional
-
-import numpy as np
-import joblib
 
 from src.dataio.schema import read_swingseq_json
-from src.features import compute_features, align_features_for_model
-from src.rules.engine import load_rules, apply_rules
+from src.feedback.contract import build_feedback_contract, write_feedback_contract
 from src.overlay.render import render_overlay_from_seq
+from src.pipelines.scoring_common import (
+    compute_anomaly,
+    compute_bundle_with_overlay_prep,
+    feedback_panel_lines,
+    focus_seq_for_feedback,
+    overlay_markers_for_hits,
+    render_report_markdown,
+)
+from src.rules.engine import apply_rules, load_rules
 
 
-def _top_z_explanations(x: np.ndarray, feature_names, center, scale, k=3) -> List[Tuple[str, float]]:
-    z = (x - center) / np.where(scale == 0, 1.0, scale)
-    idx = np.argsort(np.abs(z))[::-1][:k]
-    return [(feature_names[i], float(z[i])) for i in idx]
-
-
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seq_json", required=True, help="Path to *_seq.json (SwingSeq JSON)")
     ap.add_argument("--video", default=None, help="Optional video path (defaults to seq.meta.src if present)")
@@ -38,88 +35,69 @@ def main():
     ap.add_argument("--model", default="models/isoforest_pipeline.joblib")
     ap.add_argument("--meta", default="models/isoforest_meta.json")
     ap.add_argument("--out_dir", default="out")
-    ap.add_argument("--make_overlay", action="store_true")
+    ap.add_argument("--make_overlay", action="store_true", default=True)
+    ap.add_argument("--no_make_overlay", action="store_false", dest="make_overlay")
+    ap.add_argument("--no_focus_swing_motion", action="store_true", help="Do not crop a single-swing seq to the detected swing-motion window before scoring")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     seq = read_swingseq_json(args.seq_json, strict=True)
-    bundle = compute_features(seq)
+    seq, focus_window = focus_seq_for_feedback(seq, enabled=not args.no_focus_swing_motion)
+    if focus_window:
+        print(f"[OK] Focused seq window: {focus_window['start']} - {focus_window['end']}")
+    bundle = compute_bundle_with_overlay_prep(seq)
     feats, indices = bundle.feats, bundle.indices
+    anomaly_score, z_expl = compute_anomaly(feats, model_path=args.model, meta_path=args.meta)
 
-    # attach for overlay convenience (path cone uses this)
-    extra = dict(seq.extra or {})
-    if "exit_heading_std_postimpact" in feats and feats["exit_heading_std_postimpact"] == feats["exit_heading_std_postimpact"]:
-        extra["exit_heading_std_postimpact"] = float(feats["exit_heading_std_postimpact"])
-    seq.extra = extra
-
-    # model scoring (optional)
-    anomaly_score = None
-    z_expl: List[Tuple[str, float]] = []
-    if os.path.exists(args.model) and os.path.exists(args.meta):
-        pipe = joblib.load(args.model)
-        with open(args.meta, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        feature_names = meta.get("feature_columns") or []
-        center = np.asarray(meta.get("center", [0] * len(feature_names)), dtype=float)
-        scale = np.asarray(meta.get("scale", [1] * len(feature_names)), dtype=float)
-
-        x = np.asarray(align_features_for_model(feats), dtype=float)
-        scorer = getattr(pipe, "score_samples", None) or getattr(pipe, "decision_function", None)
-        if scorer is None:
-            raise RuntimeError("Model pipeline has no score_samples or decision_function.")
-        anomaly_score = float(scorer(x.reshape(1, -1))[0])
-        if feature_names:
-            z_expl = _top_z_explanations(x, feature_names, center, scale, k=3)
-
-    # rules
-    rules = load_rules(args.rules)
+    rules = load_rules(args.rules) if os.path.exists(args.rules) else []
     hits = apply_rules(rules, feats, args.club)
 
-    # write markdown report
     stem = Path(args.seq_json).stem.replace("_seq", "")
+    contract = build_feedback_contract(
+        seq=seq,
+        feats=feats,
+        hits=hits,
+        anomaly_score=anomaly_score,
+        z_expl=z_expl,
+        swing_id=stem,
+    )
+    extra = dict(seq.extra or {})
+    extra["overlay_phase_windows"] = dict(contract.phase_assessment.get("windows") or {})
+    seq.extra = extra
+
     md_path = out_dir / f"{stem}_report.md"
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write(f"# Swing Report — {stem}\n\n")
-        if anomaly_score is not None:
-            f.write(f"**Anomaly score:** {anomaly_score:.4f}\n\n")
-            if z_expl:
-                f.write("Top z-contributors:\n\n")
-                for name, z in z_expl:
-                    f.write(f"- {name}: z={z:.2f}\n")
-                f.write("\n")
+    render_report_markdown(
+        report_path=md_path,
+        swing_id=stem,
+        video_label=args.video or seq.meta.src,
+        seq_label=args.seq_json,
+        window=contract.window,
+        contract=contract,
+        feats=feats,
+    )
 
-        f.write("## Cues\n\n")
-        if not hits:
-            f.write("No rules fired. Nice swing.\n")
-        else:
-            for h in hits:
-                f.write(f"- ({h['severity']}) {h['cue']}  _[{h['id']}]_\n")
-
-        f.write("\n## Key Features\n\n")
-        for k, v in sorted(feats.items()):
-            f.write(f"- {k}: {v}\n")
-
-    # overlay (optional)
-    if args.make_overlay and hits:
-        overlay_markers = sorted({m for h in hits for m in (h.get("overlay", {}) or {}).get("markers", [])})
-        if overlay_markers:
-            out_video = str(out_dir / f"{stem}_overlay.mp4")
-            render_overlay_from_seq(
-                seq,
-                indices=indices,
-                overlay_markers=overlay_markers,
-                out_path=out_video,
-                video_path=args.video or seq.meta.src,
-            )
-            print(f"[OK] Overlay: {out_video}")
+    if args.make_overlay:
+        out_video = str(out_dir / f"{stem}_overlay.mp4")
+        render_overlay_from_seq(
+            seq,
+            indices=indices,
+            overlay_markers=overlay_markers_for_hits(hits),
+            out_path=out_video,
+            video_path=args.video or seq.meta.src,
+            feedback_lines=feedback_panel_lines(contract),
+        )
+        print(f"[OK] Overlay: {out_video}")
 
     print(f"[OK] Report: {md_path}")
+    contract_path = out_dir / f"{stem}_feedback.json"
+    write_feedback_contract(contract, contract_path)
+    print(f"[OK] Feedback JSON: {contract_path}")
     if anomaly_score is not None:
         print(f"[OK] Anomaly score: {anomaly_score:.4f}")
-    for h in hits:
-        print(f" - {h['id']}: {h['cue']}")
+    for cue in contract.final_cues:
+        print(f" - {cue['id']}: {cue['cue']}")
 
 
 if __name__ == "__main__":
