@@ -15,6 +15,7 @@ import torch
 
 
 COCO_TO_MEDIAPIPE = {
+    0: 0,    # nose
     5: 11,   # left shoulder
     6: 12,   # right shoulder
     7: 13,   # left elbow

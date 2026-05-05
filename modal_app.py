@@ -1,3 +1,4 @@
+import subprocess
 import uuid
 from datetime import date
 from pathlib import Path
@@ -24,19 +25,20 @@ gpu_image = (
         extra_index_url="https://download.pytorch.org/whl/cu121",
     )
     .pip_install([
+        "numpy<2",
         "ultralytics>=8.0.0",
         "opencv-python-headless>=4.8",
-        "numpy>=1.23",
+        "pandas>=1.5",
         "scikit-learn>=1.3",
         "joblib>=1.3",
         "pyyaml>=6.0",
         "scipy>=1.10",
     ])
+    .env({"PYTHONPATH": "/app"})
     .add_local_dir("src",               remote_path="/app/src")
     .add_local_dir("data/models",       remote_path="/app/data/models")
     .add_local_dir("data/yolov8_club",  remote_path="/app/data/yolov8_club")
     .add_local_dir("data/yolo_pose",    remote_path="/app/data/yolo_pose")
-    .env({"PYTHONPATH": "/app"})
 )
 
 web_image = (
@@ -124,14 +126,24 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
             )
             seq.extra = extra
 
+            raw_out = f"/results/{job_id}_raw.mp4"
             render_overlay_from_seq(
                 seq,
                 indices=indices,
                 overlay_markers=overlay_markers_for_hits(hits),
-                out_path=overlay_out,
+                out_path=raw_out,
                 video_path=str(video_path),
                 feedback_lines=feedback_panel_lines(contract),
             )
+
+            # Transcode mp4v → H.264 so browsers can play it
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", raw_out,
+                 "-vcodec", "libx264", "-preset", "fast", "-crf", "23",
+                 "-movflags", "+faststart", overlay_out],
+                check=True, capture_output=True,
+            )
+            Path(raw_out).unlink()
 
             result_vol.commit()
 
@@ -161,7 +173,7 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
 @modal.asgi_app()
 def web():
     from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-    from fastapi.responses import HTMLResponse, StreamingResponse
+    from fastapi.responses import FileResponse, HTMLResponse
 
     api = FastAPI()
 
@@ -216,11 +228,6 @@ def web():
         if not video_path.exists():
             raise HTTPException(404, detail="Overlay video not found.")
 
-        def _stream():
-            with open(video_path, "rb") as f:
-                while chunk := f.read(65536):
-                    yield chunk
-
-        return StreamingResponse(_stream(), media_type="video/mp4")
+        return FileResponse(str(video_path), media_type="video/mp4")
 
     return api
