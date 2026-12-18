@@ -83,7 +83,15 @@ Tools:
 - That's why PCK levels off at about 0.65 even at 40 px.
 - It's the hard-negative case of Phase 4 §4.1. Native vs exported frames give the same shaft-relative PCK (0.546), so frame reading isn't the cause.
 
-**No negative footage yet**, so false positives per 1000 frames can't be measured. `eval_club.py --negatives <videos>` is ready for footage with no club in it.
+**False positives on footage with no club:**
+- On `data/negative_videos/Cut nature trail.mp4` (5,558 frames, 1080p, trees and a trail), `best.pt` detects a club in **2,015 frames: 363 per 1000** (CPU, conf 0.15).
+- `Nature trail.mp4` (about 65 min, 640×360) is the pool for mining hard negatives.
+- Both videos are git-ignored and also stored on the Volume.
+
+**Modal status:**
+- The private Volume `teebot-data` holds `swing_videos/`, `models/YOLO/best.pt`, `annotated_frames/` (including `club_split_v1/`) and `negative_videos/`.
+- `modal_train.py` trains with `best.pt`'s recipe on the clean split, then evaluates.
+- It's blocked until the Modal account has a payment method. Modal refuses every GPU type without one.
 
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.
