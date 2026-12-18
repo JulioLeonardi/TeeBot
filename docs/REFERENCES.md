@@ -11,7 +11,7 @@ https://openaccess.thecvf.com/content/CVPR2026W/CVsports/papers/Jung_CADDIE_Comp
 Local copy: `CADDIE.pdf` (git-ignored). No code, weights or dataset publicly released as of 2026-12-18.
 
 Used so far:
-- Five-keypoint club schema definitions (§3.1, Fig. 5) → `docs/AUDIT_PHASE1.md` §6.3
+- Five-keypoint club schema definitions (§3.1, Fig. 5) → `docs/AUDIT_PHASE1.md` §6.3, `src/dataio/keypoints.py` (`ClubKpt`, `CLUB_SCHEMAS["caddie5"]`)
 - Evidence that two-stage detect→crop→heatmap beats single-stage YOLO-pose on club keypoints (§4.1, Tables 2–3) → audit §5.1, §6.4
 - Crop must contain the grip; YOLO two-stage lost the grip outside its crop (§4.2) → audit §6.4
 - Temporal design: Kalman on box centre + EMA on box size; bbox interpolation with stride (§3.3, Tables 4–5) → audit §5.1, §6.5

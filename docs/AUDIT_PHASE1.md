@@ -384,7 +384,7 @@ Each metric is tagged `{basis: 2d_image | 2d_normalized | 3d_estimate, view: fac
 |---|---|---|
 | 1 ✅ | This audit | — |
 | 2 | Research follow-up: request CADDIE access (you), download and mirror GolfPose club checkpoints, bench YOLO11-pose vs. RTMPose (rtmlib) on your clips | FPS + PCK on your labelled frames, both measured |
-| 3 | `schema/keypoints.py` + Schema v2 with v1 adapters. Single streaming `VideoSource` with PTS timestamps | Round-trip tests v1↔v2. VFR synthetic-video test. Frame-count-mismatch test |
+| 3 ✅ | `src/dataio/keypoints.py` + `src/dataio/seq_v2.py` (schema v2, `.npz`, v1 adapters), `src/video/source.py` (streaming `VideoSource` with decoder timestamps), wired into the YOLO extractors | Round-trip tests v1↔v2. VFR synthetic-video test. Frame-count-mismatch test. *Done: 58 tests pass. Pipeline still persists v1 JSON; the Phase 5 tracker is the first v2 writer* |
 | 4 | Club FP reduction (§6.4 steps 1–3 in code, 4–5 with your data). Keep confidences | FP/1000 frames and PCK before/after on the held-out split |
 | 5 | Tracker (§6.5) + single event detector (§6.6). Deprecate `phases.py`/System C behind a flag | Event frame error. Synthetic-trajectory tests that verify fast motion is *not* attenuated (peak-speed preservation) |
 | 6 | Metric tagging + new 2D metrics. Rename misleading features (keep old columns for isoforest compatibility) | Unit tests on synthetic skeletons with known angles |

@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-import cv2
 import torch
+
+from src.detect.stream import DetectorStream
+from src.video.source import VideoSource, iter_batches
 
 
 COCO_TO_MEDIAPIPE = {
@@ -62,7 +64,7 @@ def _map_coco17_to_pose33(points_xy, points_conf, w: int, h: int) -> List[List[f
     return frame33
 
 
-def extract_pose_landmarks_from_video_yolo(
+def run_pose_model_yolo(
     video_path: str,
     *,
     pose_weights_path: str,
@@ -72,10 +74,10 @@ def extract_pose_landmarks_from_video_yolo(
     half: bool = True,
     chunk_size: int = 16,
     frame_stride: int = 1,
-) -> Tuple[float, int, int, List[Optional[List[List[float]]]]]:
+) -> DetectorStream:
     """
-    Returns (fps, w, h, pose_lms) with pose_lms aligned to the video frame count.
-    Output schema matches the rest of the repo: 33 landmarks of [x,y,z,visibility].
+    Run a COCO-17 YOLO pose model over every decoded frame.
+    `points` holds, per decoded frame, 33 landmarks of [x,y,z,visibility] (v1 layout) or None.
     """
     from ultralytics import YOLO
 
@@ -91,38 +93,35 @@ def extract_pose_landmarks_from_video_yolo(
 
     model = YOLO(pose_weights_path)
 
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise RuntimeError(f"Failed to open video: {video_path}")
+    t_ms: List[float] = []
+    out: List[Optional[List[List[float]]]] = []
 
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    with VideoSource(video_path) as src:
+        info = src.info
+        w, h = info.w, info.h
 
-    out: List[Optional[List[List[float]]]] = [None] * n_frames
-    frames: List = []
-    idxs: List[int] = []
-    i = 0
+        def _strided():
+            for f in src:
+                t_ms.append(f.t_ms)
+                out.append(None)
+                if (f.index % frame_stride) == 0:
+                    yield f
 
-    def _flush() -> None:
-        nonlocal frames, idxs
-        if not frames:
-            return
-        results = model.predict(
-            frames,
-            conf=conf,
-            imgsz=imgsz,
-            device=device,
-            half=half,
-            verbose=False,
-            batch=len(frames),
-        )
-        for frame_i, res in zip(idxs, results):
-            pose_out = None
-            kpts = getattr(res, "keypoints", None)
-            boxes = getattr(res, "boxes", None)
-            if kpts is not None and boxes is not None and len(kpts) > 0 and len(boxes) > 0:
+        for batch in iter_batches(_strided(), chunk_size):
+            results = model.predict(
+                [f.image for f in batch],
+                conf=conf,
+                imgsz=imgsz,
+                device=device,
+                half=half,
+                verbose=False,
+                batch=len(batch),
+            )
+            for f, res in zip(batch, results):
+                kpts = getattr(res, "keypoints", None)
+                boxes = getattr(res, "boxes", None)
+                if kpts is None or boxes is None or len(kpts) == 0 or len(boxes) == 0:
+                    continue
                 best_i = 0
                 confs = boxes.conf
                 if confs is not None and len(confs) > 1:
@@ -132,22 +131,15 @@ def extract_pose_landmarks_from_video_yolo(
                     kp_conf = kpts.conf[best_i].detach().cpu().numpy()
                 else:
                     kp_conf = [1.0] * len(xy)
-                pose_out = _map_coco17_to_pose33(xy, kp_conf, w, h)
-            out[frame_i] = pose_out
-        frames = []
-        idxs = []
+                out[f.index] = _map_coco17_to_pose33(xy, kp_conf, w, h)
 
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if (i % frame_stride) == 0:
-            frames.append(frame)
-            idxs.append(i)
-            if len(frames) >= chunk_size:
-                _flush()
-        i += 1
+    return DetectorStream(info=info, t_ms=t_ms, points=out)
 
-    _flush()
-    cap.release()
-    return fps, w, h, out
+
+def extract_pose_landmarks_from_video_yolo(video_path: str, **kwargs) -> Tuple[float, int, int, List[Optional[List[List[float]]]]]:
+    """
+    Backward-compatible wrapper. Returns (fps, w, h, pose_lms) with one entry per decoded frame.
+    Output schema matches the rest of the repo: 33 landmarks of [x,y,z,visibility].
+    """
+    s = run_pose_model_yolo(video_path, **kwargs)
+    return s.info.fps, s.info.w, s.info.h, s.points

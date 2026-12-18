@@ -208,29 +208,35 @@ def slice_swingseq(seq: "SwingSeq", start: int, end: int) -> "SwingSeq":
     if start > end:
         raise ValueError(f"slice_swingseq invalid bounds: start={start}, end={end}, n={n}")
 
-    out = copy.deepcopy(seq)
     sl = slice(start, end + 1)
 
-    out.frame_idx = list(range(end - start + 1))
+    # Slice first, then copy only the window (copying the whole session per swing is O(swings x N)).
+    def _win(x):
+        return None if x is None else copy.deepcopy(x[sl])
 
-    if out.t is not None:
-        out.t = out.t[sl]
-        if out.t and out.t[0] is not None:
-            t0 = float(out.t[0])
-            out.t = [None if x is None else float(x) - t0 for x in out.t]
-
-    if out.club_kpts_px is not None:
-        out.club_kpts_px = out.club_kpts_px[sl]
-
-    if out.pose_lms is not None:
-        out.pose_lms = out.pose_lms[sl]
-
-    if out.phase is not None:
-        out.phase = out.phase[sl]
-
-    extra = dict(out.extra or {})
+    extra = {k: v for k, v in (seq.extra or {}).items() if k != "club_conf"}
+    extra = copy.deepcopy(extra)
+    club_conf = (seq.extra or {}).get("club_conf")
+    if club_conf is not None:
+        extra["club_conf"] = {k: _win(v) for k, v in club_conf.items()}
     extra["slice"] = {"start": int(start), "end": int(end)}
-    out.extra = extra
+
+    t = None
+    if seq.t is not None:
+        t = list(seq.t[sl])
+        if t and t[0] is not None:
+            t0 = float(t[0])
+            t = [None if x is None else float(x) - t0 for x in t]
+
+    out = SwingSeq(
+        meta=copy.deepcopy(seq.meta),
+        frame_idx=list(range(end - start + 1)),
+        t=t,
+        club_kpts_px=_win(seq.club_kpts_px),
+        pose_lms=_win(seq.pose_lms),
+        phase=_win(seq.phase),
+        extra=extra,
+    )
 
     out.validate(strict=True)
     return out

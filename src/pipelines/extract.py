@@ -16,8 +16,8 @@ import numpy as np
 
 from src.dataio.schema import SwingSeq, VideoMeta, write_swingseq_json, slice_swingseq, swing_duration_s
 from src.detect.pose_mediapipe import extract_pose_landmarks_from_video
-from src.detect.pose_yolo import extract_pose_landmarks_from_video_yolo
-from src.detect.club_yolo import extract_club_keypoints_from_video
+from src.detect.pose_yolo import run_pose_model_yolo
+from src.detect.club_yolo import run_club_model
 from src.detect.sync import align_streams
 from src.detect.phases import detect_phases, phase_bounds
 from src.detect.swing_segments import find_swing_windows, SegmentConfig, drop_tail_pose_windows
@@ -143,20 +143,23 @@ def _extract_pose_stream(
     pose_device: int | str,
     pose_weights_path: Optional[str],
 ):
+    """Returns (fps, w, h, pose_lms, t_ms). t_ms is None when the backend has no decoder timestamps."""
     backend = str(pose_backend).strip().lower()
     if backend == "mediapipe":
-        return extract_pose_landmarks_from_video(
+        fps, w, h, pose_lms = extract_pose_landmarks_from_video(
             video_path,
             device=_norm_pose_device(pose_device),
         )
+        return fps, w, h, pose_lms, None
     if backend == "yolo":
         if not pose_weights_path:
             raise ValueError("pose_backend='yolo' requires pose_weights_path.")
-        return extract_pose_landmarks_from_video_yolo(
+        s = run_pose_model_yolo(
             video_path,
             pose_weights_path=pose_weights_path,
             device=_norm_device(pose_device),
         )
+        return s.info.fps, s.info.w, s.info.h, s.points, s.t_ms
     raise ValueError(f"Unsupported pose_backend: {pose_backend}")
 
 
@@ -203,28 +206,34 @@ def extract_swingseq(
     fps = w = h = 0
     pose_lms = None
     club_kpts = None
+    club_stream = None
+    t_ms_candidates: List[List[float]] = []
 
     # 1) Pose
     if include_pose:
-        fps_p, w_p, h_p, pose_lms = _extract_pose_stream(
+        fps_p, w_p, h_p, pose_lms, pose_t_ms = _extract_pose_stream(
             video_path,
             pose_backend=pose_backend,
             pose_device=pose_device,
             pose_weights_path=pose_weights_path,
         )
         fps, w, h = fps_p, w_p, h_p
+        if pose_t_ms is not None:
+            t_ms_candidates.append(pose_t_ms)
 
     # 2) Club (YOLO)
     if include_club:
         if not yolo_weights_path:
             raise ValueError("include_club=True requires yolo_weights_path.")
-        fps_c, w_c, h_c, club_kpts = extract_club_keypoints_from_video(
+        club_stream = run_club_model(
             video_path,
             yolo_weights_path=yolo_weights_path,
             device=_norm_device(yolo_device),
         )
+        club_kpts = club_stream.points
+        t_ms_candidates.append(club_stream.t_ms)
         if fps == 0:
-            fps, w, h = fps_c, w_c, h_c
+            fps, w, h = club_stream.info.fps, club_stream.info.w, club_stream.info.h
 
     # 3) Determine n_frames
     n_frames = 0
@@ -236,7 +245,12 @@ def extract_swingseq(
         raise RuntimeError("No streams extracted (n_frames=0).")
 
     frame_idx = list(range(n_frames))
-    t = [i / float(fps) for i in frame_idx] if fps else None
+    # Prefer decoder timestamps (correct for variable-frame-rate video); else i / fps.
+    t_ms = next((c for c in t_ms_candidates if len(c) == n_frames), None)
+    if t_ms is not None:
+        t = [float(x) / 1000.0 for x in t_ms]
+    else:
+        t = [i / float(fps) for i in frame_idx] if fps else None
 
     club_kpts, pose_lms, _, t = align_streams(
         n_frames=n_frames,
@@ -258,8 +272,15 @@ def extract_swingseq(
             "pose_backend": str(pose_backend),
             "pose_device": str(pose_device),
             "pose_weights_path": str(pose_weights_path) if pose_weights_path else None,
+            "timestamps": "decoder" if t_ms is not None else "index_over_fps",
         },
     )
+    if club_stream is not None:
+        pad = [None] * (n_frames - len(club_stream.points))
+        full_seq.extra["club_conf"] = {
+            "box": list(club_stream.box_conf) + pad,
+            "kpt": list(club_stream.kpt_conf) + pad,
+        }
 
     # -------------------------
     # No segmentation path
