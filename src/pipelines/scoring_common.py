@@ -131,9 +131,22 @@ def render_report_markdown(
                 source = cue.get("source", "unknown")
                 f.write(f"- {cue['id']}: {score_txt} ({severity}, {source})\n")
 
+        _write_metrics_v2(f, getattr(contract, "metrics_v2", None))
+
         f.write("\n## Key Features\n\n")
         for key, value in sorted(feats.items()):
             f.write(f"- {key}: {value}\n")
+
+
+def _write_metrics_v2(f, m: Optional[Dict[str, object]]) -> None:
+    if not m or not m.get("metrics"):
+        return
+    f.write(f"\n## Measurements (single camera, 2D; view: {m.get('view')}, {m.get('handedness')}-handed)\n\n")
+    f.write("| Measurement | Value | Basis | Reliability | Caveat |\n|---|---|---|---|---|\n")
+    for name, v in m["metrics"].items():
+        f.write(f"| {name} | {v['value']:.3f} {v['unit']} | {v['basis']} | {v['reliability']:.2f} | {v['caveat']} |\n")
+    if m.get("not_measured"):
+        f.write("\nNot measurable from one 2D camera: " + ", ".join(m["not_measured"]) + ".\n")
 
 
 def _write_cue_line(f, cue: Dict[str, object]) -> None:

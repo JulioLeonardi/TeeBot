@@ -62,12 +62,14 @@ CUE_CATALOG: Dict[str, Dict[str, Any]] = {
         "phase_label": "transition",
         "overlay": {"markers": ["frame_label"]},
     },
+    # 2D only: this is how much the line between the shoulders rotates *in the image*, not a
+    # measured shoulder turn. Suppressed for down-the-line video, where it says nothing about turn.
     "shoulder_turn": {
-        "label": "Shoulder Turn",
-        "cue_med": "Shoulder turn looks a little limited through the swing.",
-        "cue_high": "Shoulder turn looks very limited and may be restricting the motion.",
-        "cue_med_phase": "Shoulder turn looks a little limited through the backswing.",
-        "cue_high_phase": "Shoulder turn looks very limited through the backswing and may be restricting the motion.",
+        "label": "Shoulder Line Rotation (2D)",
+        "cue_med": "In the video, the shoulder line rotates only a little through the swing (a 2D estimate, not a measured shoulder turn).",
+        "cue_high": "In the video, the shoulder line barely rotates through the swing, which can mean a restricted turn (2D estimate, not a measured shoulder turn).",
+        "cue_med_phase": "In the video, the shoulder line rotates only a little through the backswing (a 2D estimate, not a measured shoulder turn).",
+        "cue_high_phase": "In the video, the shoulder line barely rotates through the backswing, which can mean a restricted turn (2D estimate, not a measured shoulder turn).",
         "phase_label": "backswing",
         "overlay": {"markers": ["frame_label"]},
     },
@@ -165,8 +167,8 @@ def _summarize_evidence(cue_id: str, evidence: Dict[str, Any]) -> Optional[str]:
             continue
         label = {
             "tempo_ratio_bd": "tempo ratio",
-            "backswing_shoulder_turn_deg": "backswing shoulder turn",
-            "shoulder_turn_change_deg": "shoulder turn",
+            "backswing_shoulder_turn_deg": "backswing shoulder-line rotation in image",
+            "shoulder_turn_change_deg": "shoulder-line rotation in image",
             "head_stability_x_w": "head x stability",
             "head_stability_y_h": "head y stability",
             "hip_sway_x_w": "hip sway",
@@ -183,10 +185,15 @@ def _summarize_evidence(cue_id: str, evidence: Dict[str, Any]) -> Optional[str]:
     return ", ".join(parts)
 
 
+# Cues whose measurement is meaningless from a given camera view.
+CUES_INVALID_FOR_VIEW = {"down_the_line": {"shoulder_turn"}}
+
+
 def derive_cue_scores(
     feats: Dict[str, Any],
     *,
     phase_assessment: Optional[Dict[str, Any]] = None,
+    view: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     phase_measurements = dict((phase_assessment or {}).get("measurements") or {})
     phase_confidence = _as_float((phase_assessment or {}).get("confidence"))
@@ -272,9 +279,10 @@ def derive_cue_scores(
     ]
 
     out: List[Dict[str, Any]] = []
+    invalid = CUES_INVALID_FOR_VIEW.get(view or "", set())
     for cue in raw:
         score = cue["score"]
-        if score is None:
+        if score is None or cue["id"] in invalid:
             continue
         cat = CUE_CATALOG.get(cue["id"], {})
         out.append(

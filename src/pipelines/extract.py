@@ -26,6 +26,7 @@ from src.features.compute import compute_features
 from src.dataio.seq_v2 import from_v1, save_npz
 from src.tracking.tracker import TrackerConfig, track
 from src.events.swing_events import EventConfig, LEGACY_PHASE, detect_events, phase_labels
+from src.analysis.metrics import compute_metrics, summary as metrics_summary
 
 
 def _label_phases_inplace(seq: SwingSeq) -> None:
@@ -57,14 +58,15 @@ def _track_and_detect_v2(
     tracker_cfg: Optional[TrackerConfig],
     event_cfg: Optional[EventConfig],
 ) -> dict:
-    """Raw v1 seq -> tracked SwingSeqV2 with events, saved to out_npz. Returns the events result."""
+    """Raw v1 seq -> tracked SwingSeqV2 with events and measurements, saved to out_npz."""
     s2 = from_v1(raw_seq)
     s2.meta.handedness = handedness
     s2 = track(s2, tracker_cfg)
     events = detect_events(s2, event_cfg)
     s2.extra["events"] = events
+    s2.extra["metrics"] = compute_metrics(s2, events)
     save_npz(s2, out_npz)
-    return events
+    return events, s2.extra["metrics"]
 
 
 def _label_and_v2(
@@ -81,10 +83,12 @@ def _label_and_v2(
     """Run v2 tracking/events on the RAW seq (before v1 smoothing) and label phases."""
     events = None
     if write_v2 or phase_backend == "v2":
-        events = _track_and_detect_v2(
+        events, metrics = _track_and_detect_v2(
             seq, out_json.with_suffix(".npz"),
             handedness=handedness, tracker_cfg=tracker_cfg, event_cfg=event_cfg,
         )
+        seq.extra = dict(seq.extra or {})
+        seq.extra["metrics_v2"] = metrics_summary(metrics)
     if not do_phase_label:
         return
     if phase_backend == "v2":
