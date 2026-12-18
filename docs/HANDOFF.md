@@ -46,10 +46,16 @@ Goal: real GPU numbers that decide the pose and club models. Report measured val
 
 | # | Task | How | Output |
 |---|---|---|---|
-| 2.1 | **End-to-end GPU throughput** of the session runner with the current models (`yolo11m-pose` + club `best.pt`) on Swing1–5 | `modal_bench.py` → `process_video`, T4 (what the app uses) and one faster GPU | `perf.stage_a` (decode vs infer seconds, fps), GPU peak MB, per-swing events. Compare the events with the CPU results in AUDIT §8 Phase 5–7 notes |
+| 2.1 | **End-to-end GPU throughput** of the session runner with the current models (`yolo11m-pose` + club `best.pt`) on Swing1–5 | ✅ T4 done (measured 2026-12-18); a faster GPU is not yet run. See the notes below this table | Stage A runs at **58–60 fps** on 1080p clips. Per clip: decode 1.2–1.5 s, inference 5.6–7.3 s (about 80% of Stage A). GPU peak 450 MB. Peak host RSS 5.8 GB on GPU vs 1.1 GB on CPU for Swing5 (the difference is the CUDA runtime). Events are **identical to a CPU run** on Swing5 |
 | 2.2 | **Pose model comparison** on DTL golf frames: `yolo11m-pose` vs `yolo11x-pose` vs RTMPose/RTMW via `rtmlib` (Halpe-26 gives real heel/toe points; COCO-17 has no feet) | New `KeypointModel` adapter per model in `src/models/` + `registry.register_kind`. The rest of the pipeline is unchanged. Halpe-26 needs a `BODY_SCHEMAS["halpe26"]` entry in `src/dataio/keypoints.py` | FPS and GPU memory per model. Accuracy needs labelled body keypoints, which don't exist yet; for now report wrist/elbow left/right swap rate (`tracking.stats.body.lr_swaps`), measured fraction, and event confidence |
 | 2.3 | **Club model baseline on a leakage-free split** | ✅ tools + first numbers (§3.1). Clean baseline still needs a retrain on Modal | Baseline numbers for Phase 4 to beat |
 | 2.4 | **GolfPose club checkpoints** (optional) | Download from the gofile links in the GolfPose README and mirror them privately (links are fragile). mmpose stack (py3.8) in its own image; run on our frames as an offline labeller for hosel/heel/toe | Is it useful as a teacher? Not for production (single indoor lab, 7-iron, ViTPose-H is heavy) |
+
+**2.1 notes:**
+- Swing1–4 give 2 swings each.
+- Swing5 gives 3 on both CPU and GPU: one take is split at impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)).
+- Swing3's top-of-backswing confidence is 0.01 / 0.13, because of the club false positive (§3.1).
+- Results are in `data/outputs/modal_bench/` and on the Volume in `/data/bench/T4/`.
 
 **Leakage-free split (required for 2.3 and Phase 4).** The current Roboflow train/valid/test split leaks: every source video is in all three splits (AUDIT §5.4). `frame_NNNN` images are frame NNNN of `Swing1/2/3.mp4`; the map is `data/annotated_frames/frame_source_map.json` (local only, git-ignored). Proposed split:
 - train = Swing1 + Swing2 + Golf-Swing-Comp-1
@@ -89,9 +95,26 @@ Tools:
 - Both videos are git-ignored and also stored on the Volume.
 
 **Modal status:**
-- The private Volume `teebot-data` holds `swing_videos/`, `models/YOLO/best.pt`, `annotated_frames/` (including `club_split_v1/`) and `negative_videos/`.
-- `modal_train.py` trains with `best.pt`'s recipe on the clean split, then evaluates.
-- It's blocked until the Modal account has a payment method. Modal refuses every GPU type without one.
+- The private Volume `teebot-data` holds `swing_videos/`, `models/YOLO/best.pt`, `negative_videos/` and `annotated_frames/`. The last includes `club_split_v1/`, `club_split_v1_neg/` and `negatives_v1/`.
+- Training runs are in `/data/runs/club/<name>/`.
+- GPU jobs need a payment method on the account; the account has one now. Usage draws from the plan's monthly credit first, and a spend limit is set.
+
+### 3.2 Clean baseline: `v8n_baseline` (Modal T4, measured 2026-12-18)
+
+`modal_train.py --name v8n_baseline` uses `best.pt`'s recipe: YOLOv8n-pose, 250 epochs, patience 100, imgsz 640, batch 16, seed 0. It trains on `club_split_v1`. Evaluation runs on GPU with FP16.
+
+| Model | Split | Detected | PCK@20 px | PCK@40 px | PCK@0.1·shaft | Median error | False positives / 1000 (nature clip) |
+|---|---|---|---|---|---|---|---|
+| `best.pt` (leaky) | test = Swing3 | 0.98 | 0.59 | 0.65 | 0.55 | 15.0 px | 363 |
+| **`v8n_baseline`** | test = Swing3 | 0.87 | 0.55 | **0.80** | **0.52** | 15.0 px | **361** |
+| `best.pt` (leaky) | valid = Comp-2 | 1.00 | 0.92 | 0.99 | 0.92 | 8.0 px | |
+| **`v8n_baseline`** | valid = Comp-2 | 0.92 | 0.64 | 0.83 | **0.61** | 14.3 px | |
+
+- **Phase 4 must beat the bold numbers.**
+- **Leakage inflated Comp-2 a lot:** 0.92 → 0.61.
+- **Swing3:** the clean model has fewer gross errors (PCK@40 px 0.65 → 0.80) but detects a club on fewer frames.
+- **False positives:** removing leakage doesn't change them.
+- **Weakest keypoint:** the grip, at 0.43 PCK@0.1·shaft on Swing3.
 
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.
@@ -104,7 +127,15 @@ Tools:
 
 In order of value per effort (AUDIT §6.4):
 
-1. **Hard negatives.** The dataset has **zero** background images. Mine false positives:
+1. **Hard negatives.** In progress (2026-12-18):
+   - `scripts/mine_negatives.py` mined `Nature trail.mp4`, skipping frames 0–6457. "Cut nature trail.mp4", the false-positive test clip, **is frames 0–5557 of the same video** (checked frame by frame), plus a 30-second margin.
+   - `best.pt` fired on 6,991 of 22,015 scanned frames (318 per 1000).
+   - The 120 most confident detections, at least 2 s apart, became `negatives_v1/`: trunks, railings, branches, shadows. That's 14% of train.
+   - `club_split_v1_neg` = `club_split_v1` plus those images in train only.
+   - The A/B run `v8n_neg` uses the same recipe as `v8n_baseline`.
+   - Frames from Swing4/5 that the tracker rejects are **not** usable as backgrounds, because they contain a real club.
+
+   Original plan, the dataset has **zero** background images. Mine false positives:
    - Run the current model over Swing4/5 and other footage.
    - Collect the detections the tracker rejects: `club.state == REJECTED`, reason `wrist_gate` in `tracking.stats.club.rejected`.
    - Add those frames plus tree/branch/fence/shadow frames as unlabelled backgrounds, about 10–20% of training images.

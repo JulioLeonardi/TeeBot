@@ -14,6 +14,8 @@ valid = Golf-Swing-Comp-2, test = Swing3.
 - valid/test keep ONE image per source frame (augmented copies would double-count),
   preferring the un-augmented copy from Roboflow's own valid/test split.
 
+--negatives adds club-free images (empty labels) from scripts/mine_negatives.py to train.
+
 Writes a YOLO dataset (data.yaml + <split>/images, <split>/labels) and
 split_manifest.json, which records the source video and frame index of every image
 (eval_club.py uses it to read native-resolution frames from the video).
@@ -82,21 +84,28 @@ def main() -> None:
     ap.add_argument("--map", required=True, help="frame_source_map.json")
     ap.add_argument("--out", required=True)
     ap.add_argument("--assign", default=DEFAULT_ASSIGN)
+    ap.add_argument("--negatives", nargs="*", default=[],
+                    help="Dirs from mine_negatives.py; their club-free images are added to TRAIN only")
     args = ap.parse_args()
 
     src, out = Path(args.src), Path(args.out)
     frame_map = json.loads(Path(args.map).read_text(encoding="utf-8"))
     images = [(s, p.name) for s in ROBOFLOW_SPLITS for p in sorted((src / s / "images").iterdir())]
     records = plan_split(images, frame_map, parse_assign(args.assign))
+    for neg in map(Path, args.negatives):
+        for item in json.loads((neg / "negatives_manifest.json").read_text(encoding="utf-8"))["kept"]:
+            records.append({"name": item["name"], "src_dir": str(neg), "video": f"negatives:{neg.name}",
+                            "frame": item["frame"], "split": "train"})
 
     if out.exists():
         shutil.rmtree(out)
     for rec in records:
+        base = Path(rec["src_dir"]) if "src_dir" in rec else src / rec["roboflow_split"]
         for sub, ext in (("images", ""), ("labels", ".txt")):
             name = rec["name"] if not ext else Path(rec["name"]).stem + ext
             dst = out / rec["split"] / sub / name
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src / rec["roboflow_split"] / sub / name, dst)
+            shutil.copy2(base / sub / name, dst)
 
     splits = sorted({r["split"] for r in records})
     # No `path:` key: Ultralytics then resolves splits against this file's folder (portable to Modal).
@@ -105,7 +114,7 @@ def main() -> None:
     (out / "data.yaml").write_text("\n".join(yaml_lines), encoding="utf-8")
 
     counts = Counter((r["split"], r["video"]) for r in records)
-    manifest = {"assign": args.assign, "src": str(src), "counts": {f"{s}/{v}": n for (s, v), n in sorted(counts.items())},
+    manifest = {"assign": args.assign, "src": str(src), "negatives": args.negatives, "counts": {f"{s}/{v}": n for (s, v), n in sorted(counts.items())},
                 "images": sorted(records, key=lambda r: (r["split"], r["video"], r["frame"], r["name"]))}
     (out / "split_manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     print(json.dumps(manifest["counts"], indent=1))
