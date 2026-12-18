@@ -15,6 +15,10 @@ Used so far:
 - Evidence that two-stage detect→crop→heatmap beats single-stage YOLO-pose on club keypoints (§4.1, Tables 2–3) → audit §5.1, §6.4
 - Crop must contain the grip; YOLO two-stage lost the grip outside its crop (§4.2) → audit §6.4
 - Temporal design: Kalman on box centre + EMA on box size; bbox interpolation with stride (§3.3, Tables 4–5) → audit §5.1, §6.5
+- Two-stage design: box detector, then a heatmap keypointer on a padded 360×360 crop (§3.2, Fig. 6) → `src/models/two_stage.py`
+- Stage 2 network and loss: ConvNeXtV2-Atto + FPN, refinement head to 180×180, sigmoid heatmaps + offsets, argmax + offset decoding (Eq. 3), MSE (σ=3) + 0.1·L1 loss (Eq. 4) (§3.2.2) → `src/models/club_heatmap.py`
+- Regularization values (drop path 0.4, backbone lr 0.05×, weight decay 0.08, batch 8). These are their *Stage 1* settings (§3.2.1), reused for our Stage 2 → `scripts/train_club_heatmap.py`
+- Crop must keep the grip inside (§4.2) → crop padding and jitter rule in `scripts/train_club_heatmap.py`
 - Their PCK@5 is in 360×360 crop space at 200–300 fps, so ours is reported in full-image pixels and shaft-relative instead (§3.1, §4) → `src/analysis/club_eval.py`, HANDOFF §3
 
 ## [GolfPose]
