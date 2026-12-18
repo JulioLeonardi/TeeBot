@@ -12,5 +12,9 @@ torchvision==0.29.2
 ultralytics==8.4.245
 psutil==7.2.2
 pyyaml==6.0.5
+# Stage 2 of the two-stage club model (ConvNeXtV2-Atto backbone)
+timm==1.0.32
+huggingface_hub==2.8.0
+safetensors==0.8.0
 # mediapipe is optional: only the legacy MediaPipe pose backend needs it, and that
 # backend is broken on current mediapipe (issue #1). YOLO pose is the working backend.

@@ -58,7 +58,8 @@ def predict_all(model, images: list, batch: int) -> list:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--weights", required=True)
+    ap.add_argument("--weights", required=True, help="Model weights; for --kind club_two_stage: '<detector.pt>|<heatmap.pt>'")
+    ap.add_argument("--kind", default="yolo", help="Registry model kind: yolo or club_two_stage")
     ap.add_argument("--split_dir", required=True)
     ap.add_argument("--split", default="test")
     ap.add_argument("--videos", help="Directory with <source video>.mp4, to evaluate on native frames")
@@ -73,13 +74,13 @@ def main() -> None:
     split_dir = Path(args.split_dir)
     manifest = json.loads((split_dir / "split_manifest.json").read_text(encoding="utf-8"))
     recs = [r for r in manifest["images"] if r["split"] == args.split]
-    model = registry.get_model(ModelSpec("yolo", args.weights, "roboflow_v9", device=args.device,
+    model = registry.get_model(ModelSpec(args.kind, args.weights, "roboflow_v9", device=args.device,
                                          imgsz=args.imgsz, conf=args.conf))
 
     by_video = defaultdict(list)
     for r in recs:
         by_video[r["video"]].append(r)
-    results = {"weights": args.weights, "split_dir": str(split_dir), "split": args.split,
+    results = {"kind": args.kind, "weights": args.weights, "split_dir": str(split_dir), "split": args.split,
                "device": model.device, "imgsz": args.imgsz, "conf": args.conf, "per_video": {}}
     all_samples = []
     for video, vrecs in sorted(by_video.items()):
