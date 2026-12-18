@@ -116,6 +116,38 @@ Tools:
 - **False positives:** removing leakage doesn't change them.
 - **Weakest keypoint:** the grip, at 0.43 PCK@0.1·shaft on Swing3.
 
+### 3.3 A/B: hard negatives, `v8n_neg` vs `v8n_baseline` (Modal T4, measured 2026-12-18)
+
+The recipe is the same in both runs. The only change is the 120 mined negatives in train (§4.1). Valid and test are byte-identical.
+
+| Model | Swing3 detected | Swing3 PCK@0.1·shaft | Swing3 PCK@40 px | Swing3 median | Comp-2 PCK@0.1·shaft | **False positives / 1000 (nature clip)** |
+|---|---|---|---|---|---|---|
+| `v8n_baseline` | 0.87 | 0.52 | 0.80 | 15.0 px | 0.61 | 361 |
+| `v8n_neg` | 0.74 | 0.56 | 0.73 | 11.9 px | 0.55 | **2.0** |
+
+Swing3 frame by frame (CPU, conf 0.15). "Correct" means every labelled keypoint is within 0.2·shaft; "wrong object" means the heel is more than one shaft length off:
+
+| Model | Correct | Near | Wrong object | Missed |
+|---|---|---|---|---|
+| `best.pt` (leaky) | 115 | 12 | 63 | 4 |
+| `v8n_baseline` | 130 | 30 | 9 | 25 |
+| `v8n_neg` | 134 | 10 | **0** | 50 |
+
+**Reading:**
+- Hard negatives remove the false positives. Nature-clip false positives drop about 180× (361 → 2 per 1000), and wrong-object detections on Swing3 go to zero, including the fixed background object from §3.1.
+- The cost is recall: missed frames double, from 25 to 50.
+- A lower threshold recovers only a little. With `v8n_neg` on CPU:
+  - conf 0.10: detected 0.76, 5.2 false positives / 1000.
+  - conf 0.05: detected 0.78, 11 false positives / 1000.
+- So the misses aren't a threshold problem. They need better positives or a better model: §4 items 2–4, i.e. a bigger model, letterboxed data, or two-stage.
+- Comp-2 drops 0.61 → 0.55. This is one seed per run, so differences of about 0.05 may be noise.
+
+**Caveats:**
+- The negatives and the false-positive test clip are **the same trail**. The frames don't overlap, but the scenery does, so 2.0 / 1000 is optimistic for other places. Negative footage from a different location (a driving range, a backyard) is needed for a fair number.
+- A miss is cheaper than a wrong detection downstream: the tracker bridges short gaps, while wrong detections were what corrupted Swing3's events.
+
+Weights: `/data/runs/club/<name>/weights/best.pt` on the Volume; local copies in `data/models/club_runs/` (git-ignored).
+
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.
 - CADDIE's 88.5% PCK@5 is in 360×360 crop space at 200–300 fps, so it isn't comparable [CADDIE §3.1, §4].
