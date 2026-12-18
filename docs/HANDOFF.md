@@ -48,7 +48,7 @@ Goal: real GPU numbers that decide the pose and club models. Report measured val
 |---|---|---|---|
 | 2.1 | **End-to-end GPU throughput** of the session runner with the current models (`yolo11m-pose` + club `best.pt`) on Swing1–5 | `modal_bench.py` → `process_video`, T4 (what the app uses) and one faster GPU | `perf.stage_a` (decode vs infer seconds, fps), GPU peak MB, per-swing events. Compare the events with the CPU results in AUDIT §8 Phase 5–7 notes |
 | 2.2 | **Pose model comparison** on DTL golf frames: `yolo11m-pose` vs `yolo11x-pose` vs RTMPose/RTMW via `rtmlib` (Halpe-26 gives real heel/toe points; COCO-17 has no feet) | New `KeypointModel` adapter per model in `src/models/` + `registry.register_kind`. The rest of the pipeline is unchanged. Halpe-26 needs a `BODY_SCHEMAS["halpe26"]` entry in `src/dataio/keypoints.py` | FPS and GPU memory per model. Accuracy needs labelled body keypoints, which don't exist yet; for now report wrist/elbow left/right swap rate (`tracking.stats.body.lr_swaps`), measured fraction, and event confidence |
-| 2.3 | **Club model baseline on a leakage-free split** | Re-split by source video (below), evaluate current `best.pt` with full-image PCK and false-positive rate | Baseline numbers for Phase 4 to beat |
+| 2.3 | **Club model baseline on a leakage-free split** | ✅ tools + first numbers (§3.1). Clean baseline still needs a retrain on Modal | Baseline numbers for Phase 4 to beat |
 | 2.4 | **GolfPose club checkpoints** (optional) | Download from the gofile links in the GolfPose README and mirror them privately (links are fragile). mmpose stack (py3.8) in its own image; run on our frames as an offline labeller for hosel/heel/toe | Is it useful as a teacher? Not for production (single indoor lab, 7-iron, ViTPose-H is heavy) |
 
 **Leakage-free split (required for 2.3 and Phase 4).** The current Roboflow train/valid/test split leaks: every source video is in all three splits (AUDIT §5.4). `frame_NNNN` images are frame NNNN of `Swing1/2/3.mp4`; the map is `data/annotated_frames/frame_source_map.json` (local only, git-ignored). Proposed split:
@@ -58,6 +58,32 @@ Goal: real GPU numbers that decide the pose and club models. Report measured val
 - Swing4/5 have no labelled frames; use them for temporal checks and hard-negative mining.
 
 Caveat: probably one session and one golfer, so this measures generalization across clips, not across people or places.
+
+### 3.1 Results for 2.3 (measured 2026-12-18, CPU, conf 0.15, imgsz 640)
+
+Tools:
+- `scripts/make_club_split.py` writes `data/annotated_frames/club_split_v1/` (git-ignored) plus `split_manifest.json`. Valid and test keep one image per source frame; every copy of a frame has identical labels (checked).
+- `scripts/eval_club.py` scores the model. Metrics live in `src/analysis/club_eval.py`.
+- Swing3 is scored on native 1920×1080 video frames. Comp-2 has no video here, so it's scored on the stretched 1280×720 export.
+- Results are in `data/outputs/club_eval/`.
+
+| Model | Split (unique frames) | Detected | PCK@10 px | PCK@20 px | PCK@0.1·shaft | Median error |
+|---|---|---|---|---|---|---|
+| `best.pt` | test = Swing3 (194), native | 0.98 | 0.35 | 0.59 | 0.55 | 15.0 px |
+| `best.pt` | valid = Comp-2 (114), export | 1.00 | 0.62 | 0.92 | 0.92 | 8.0 px |
+| `best1.pt` | test = Swing3 (194), native | 0.64 | 0.18 | 0.48 | 0.49 | 14.2 px |
+| `best1.pt` | valid = Comp-2 (114), export | 1.00 | 0.65 | 0.91 | 0.90 | 7.9 px |
+
+**These numbers are not leakage-free.** `best.pt` (Roboflow v8) and `best1.pt` (v7) were trained on the old, leaky splits, so they have very likely seen these Swing3 and Comp-2 frames. The scores above are optimistic upper bounds. The clean Phase 4 baseline is the same recipe (YOLOv8n-pose, imgsz 640) **retrained on `club_split_v1/train`** and scored with the same command.
+
+**Finding: Swing3 errors are one fixed false positive.**
+- On 63 of 194 Swing3 frames (32%), the predicted heel is more than one shaft length from the true heel.
+- Those detections are confident: median box confidence 0.48, vs 0.72 for correct frames.
+- Visual check (frames 48, 111, 300, 390): the model locks onto the same thin vertical background object beside the golfer's trail leg. This happens when the real club is short or foreshortened (top of the backswing, early downswing).
+- That's why PCK levels off at about 0.65 even at 40 px.
+- It's the hard-negative case of Phase 4 §4.1. Native vs exported frames give the same shaft-relative PCK (0.546), so frame reading isn't the cause.
+
+**No negative footage yet**, so false positives per 1000 frames can't be measured. `eval_club.py --negatives <videos>` is ready for footage with no club in it.
 
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.

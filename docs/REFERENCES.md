@@ -15,6 +15,7 @@ Used so far:
 - Evidence that two-stage detect→crop→heatmap beats single-stage YOLO-pose on club keypoints (§4.1, Tables 2–3) → audit §5.1, §6.4
 - Crop must contain the grip; YOLO two-stage lost the grip outside its crop (§4.2) → audit §6.4
 - Temporal design: Kalman on box centre + EMA on box size; bbox interpolation with stride (§3.3, Tables 4–5) → audit §5.1, §6.5
+- Their PCK@5 is in 360×360 crop space at 200–300 fps, so ours is reported in full-image pixels and shaft-relative instead (§3.1, §4) → `src/analysis/club_eval.py`, HANDOFF §3
 
 ## [GolfPose]
 Ming-Han Lee, Yu-Chen Zhang, Kun-Ru Wu, Yu-Chee Tseng.

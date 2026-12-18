@@ -221,3 +221,4 @@ data/models/YOLO/
 # Third-party papers (not ours to redistribute)
 CADDIE.pdf
 data/annotated_frames/
+data/negative_videos/

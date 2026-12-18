@@ -10,7 +10,7 @@ into an image or committed):
 
 Each run writes its session directory (session.json with per-stage timings, peak RSS and
 GPU peak memory) to /data/bench/<gpu>/<clip>/ on the Volume. A summary is also copied
-locally to out/modal_bench/.
+locally to data/outputs/modal_bench/ (git-ignored).
 
     modal run modal_bench.py                          # T4, Swing1-5
     modal run modal_bench.py --gpus T4,L4 --clips Swing1,Swing3
@@ -72,7 +72,7 @@ def bench_clip(clip: str, gpu_label: str) -> dict:
 
 @app.local_entrypoint()
 def main(gpus: str = "T4", clips: str = "Swing1,Swing2,Swing3,Swing4,Swing5"):
-    local = Path("out/modal_bench")
+    local = Path("data/outputs/modal_bench")
     local.mkdir(parents=True, exist_ok=True)
     calls = [
         bench_clip.with_options(gpu=g).spawn(c, g)
