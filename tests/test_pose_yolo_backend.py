@@ -25,6 +25,16 @@ class TestPoseYoloBackend(unittest.TestCase):
         self.assertEqual(frame[29], frame[27])
         self.assertEqual(frame[31], frame[27])
 
+    def test_maps_ears(self) -> None:
+        xy = np.zeros((17, 2), dtype=float)
+        conf = np.zeros(17, dtype=float)
+        xy[3], xy[4] = [300.0, 100.0], [340.0, 100.0]   # left / right ear
+        conf[[3, 4]] = [0.8, 0.7]
+        frame = _map_coco17_to_pose33(xy, conf, w=1000, h=1000)
+        self.assertEqual(frame[7], [0.3, 0.1, 0.0, 0.8])
+        self.assertAlmostEqual(frame[8][0], 0.34)
+        self.assertAlmostEqual(frame[8][3], 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

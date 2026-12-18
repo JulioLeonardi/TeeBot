@@ -24,6 +24,7 @@ estimates where both exist (otherwise a fixed single-source factor).
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import asdict, dataclass
 from typing import Dict, List, Optional
 
@@ -144,7 +145,9 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
         notes.append("no still address period found; using sequence start")
 
     ref = sig.head if sig.head is not None else sig.hands
-    addr_pos = np.nanmedian(ref[addr_start:addr_end + 1], axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN address window -> NaN, handled below
+        addr_pos = np.nanmedian(ref[addr_start:addr_end + 1], axis=0)
     disp = np.linalg.norm(ref - addr_pos, axis=1) / sig.bh
     takeaway = _first(np.flatnonzero((np.arange(n) > addr_end) & (np.arange(n) < end_search) & (disp > cfg.takeaway_disp_bh)))
     if takeaway is None:
@@ -199,7 +202,9 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
             if np.isfinite(d).any():
                 impact_club = int(fast[np.nanargmin(d)])
     if sig.hands is not None and len(cand):
-        hands_addr = np.nanmedian(sig.hands[addr_start:addr_end + 1], axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            hands_addr = np.nanmedian(sig.hands[addr_start:addr_end + 1], axis=0)
         d = np.linalg.norm(sig.hands[cand] - hands_addr, axis=1)
         if np.isfinite(d).any():
             impact_hands = int(cand[np.nanargmin(d)])

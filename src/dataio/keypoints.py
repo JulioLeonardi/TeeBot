@@ -95,6 +95,10 @@ CLUB_SCHEMAS: Dict[str, Dict[int, ClubKpt]] = {
 }
 
 
+# Number of keypoints each native layout outputs (including ones not mapped above).
+NATIVE_K = {"coco17": 17, "mediapipe33": 33, "roboflow_v9": 3, "caddie5": 5}
+
+
 def to_canonical(native_xy: np.ndarray, native_conf: np.ndarray, mapping: Dict[int, IntEnum], n_canonical: int) -> Tuple[np.ndarray, np.ndarray]:
     """
     Map native keypoints of shape [..., K_native, 2] / [..., K_native] onto

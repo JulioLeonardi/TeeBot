@@ -10,14 +10,16 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-import torch
-
 from src.detect.stream import DetectorStream
+from src.models.base import ModelSpec
+from src.models.registry import get_model
 from src.video.source import VideoSource, iter_batches
 
 
 COCO_TO_MEDIAPIPE = {
     0: 0,    # nose
+    3: 7,    # left ear
+    4: 8,    # right ear
     5: 11,   # left shoulder
     6: 12,   # right shoulder
     7: 13,   # left elbow
@@ -31,15 +33,6 @@ COCO_TO_MEDIAPIPE = {
     15: 27,  # left ankle
     16: 28,  # right ankle
 }
-
-
-def _resolve_pose_device(device: str) -> str:
-    dev = str(device).strip().lower()
-    if dev == "auto":
-        return "cuda:0" if torch.cuda.is_available() else "cpu"
-    if dev == "cuda":
-        return "cuda:0"
-    return dev
 
 
 def _blank_pose_frame() -> List[List[float]]:
@@ -78,27 +71,15 @@ def run_pose_model_yolo(
     """
     Run a COCO-17 YOLO pose model over every decoded frame.
     `points` holds, per decoded frame, 33 landmarks of [x,y,z,visibility] (v1 layout) or None.
+    The model is loaded once per process (src.models.registry) and reused.
     """
-    from ultralytics import YOLO
-
-    device = _resolve_pose_device(device)
-    print(f"[Pose/YOLO] Requested device: {device}")
-    print(f"[Pose/YOLO] torch.cuda.is_available(): {torch.cuda.is_available()}")
-    if torch.cuda.is_available():
-        print(f"[Pose/YOLO] CUDA device 0: {torch.cuda.get_device_name(0)}")
-
-    if device.startswith("cuda") and not torch.cuda.is_available():
-        device = "cpu"
-    half = bool(half and device.startswith("cuda"))
-
-    model = YOLO(pose_weights_path)
+    model = get_model(ModelSpec("yolo", str(pose_weights_path), "coco17", device=device, imgsz=imgsz, conf=conf, half=half))
 
     t_ms: List[float] = []
     out: List[Optional[List[List[float]]]] = []
 
     with VideoSource(video_path) as src:
         info = src.info
-        w, h = info.w, info.h
 
         def _strided():
             for f in src:
@@ -108,30 +89,9 @@ def run_pose_model_yolo(
                     yield f
 
         for batch in iter_batches(_strided(), chunk_size):
-            results = model.predict(
-                [f.image for f in batch],
-                conf=conf,
-                imgsz=imgsz,
-                device=device,
-                half=half,
-                verbose=False,
-                batch=len(batch),
-            )
-            for f, res in zip(batch, results):
-                kpts = getattr(res, "keypoints", None)
-                boxes = getattr(res, "boxes", None)
-                if kpts is None or boxes is None or len(kpts) == 0 or len(boxes) == 0:
-                    continue
-                best_i = 0
-                confs = boxes.conf
-                if confs is not None and len(confs) > 1:
-                    best_i = int(torch.argmax(confs).detach().cpu().item())
-                xy = kpts.xy[best_i].detach().cpu().numpy()
-                if getattr(kpts, "conf", None) is not None:
-                    kp_conf = kpts.conf[best_i].detach().cpu().numpy()
-                else:
-                    kp_conf = [1.0] * len(xy)
-                out[f.index] = _map_coco17_to_pose33(xy, kp_conf, w, h)
+            for f, det in zip(batch, model.predict([f.image for f in batch])):
+                if det is not None:
+                    out[f.index] = _map_coco17_to_pose33(det.xy, det.conf, info.w, info.h)
 
     return DetectorStream(info=info, t_ms=t_ms, points=out)
 

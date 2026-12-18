@@ -99,6 +99,20 @@ class TestLeftRight(unittest.TestCase):
         np.testing.assert_array_equal(tr.body.xy[20:26, l], sw["body"][20:26, l])
 
 
+class TestBlocks(unittest.TestCase):
+    def test_blocked_tracking_equals_single_pass(self):
+        sw = make_swing(fps=60.0, noise_px=2.0)
+        sw["club"][90:93] = np.nan
+        seq = to_seq(sw)
+        one = track(seq, TrackerConfig(block_frames=10 ** 9))
+        many = track(seq, TrackerConfig(block_frames=40, block_overlap_s=1.0))   # blocks of 40 frames
+        for name in ("body", "club"):
+            a, b = getattr(one, name), getattr(many, name)
+            np.testing.assert_allclose(a.xy_filt, b.xy_filt, atol=1e-3)
+            np.testing.assert_array_equal(a.state, b.state)
+        self.assertEqual(one.extra["tracking"]["stats"]["club"], many.extra["tracking"]["stats"]["club"])
+
+
 class TestCuts(unittest.TestCase):
     def _two_takes(self):
         a = make_swing(fps=30.0, noise_px=1.0)

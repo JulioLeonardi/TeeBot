@@ -61,7 +61,7 @@ def make_swing(fps: float = 30.0, tm: SwingTiming = SwingTiming(), *, seed: int 
 
     shoulder_c = np.array([640.0, 300.0])
     hands_r = 0.33 * BH
-    hands = shoulder_c + hands_r * np.stack([-np.sin(0.45 * ang), np.cos(0.45 * ang)], axis=1)
+    hands = shoulder_c + hands_r * np.stack([-np.sin(0.75 * ang), np.cos(0.75 * ang)], axis=1)  # hands above the shoulders at the top
     shaft_dir = np.stack([-np.sin(ang), np.cos(ang)], axis=1)
     shaft_len = 0.55 * BH
     grip = hands

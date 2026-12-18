@@ -9,21 +9,12 @@ Each keypoint is stored as (x,y) in pixels.
 We store per-frame 3x2, or None if missing, plus the box and keypoint confidences.
 """
 
-from ultralytics import YOLO
-import torch
 from typing import List, Optional, Tuple
 
 from src.detect.stream import DetectorStream
+from src.models.base import ModelSpec
+from src.models.registry import get_model
 from src.video.source import VideoSource, iter_batches
-
-
-def _resolve_yolo_device(device: str) -> str:
-    dev = str(device).strip().lower()
-    if dev == "auto":
-        return "cuda:0" if torch.cuda.is_available() else "cpu"
-    if dev == "cuda":
-        return "cuda:0"
-    return dev
 
 
 def run_club_model(
@@ -39,21 +30,10 @@ def run_club_model(
 ) -> DetectorStream:
     """
     Run the club model over every decoded frame. Output lists have one entry
-    per decoded frame; frames skipped by stride are None.
+    per decoded frame; frames skipped by stride are None. The model is loaded
+    once per process (src.models.registry) and reused.
     """
-
-    device = _resolve_yolo_device(device)
-    print(f"[YOLO] Requested device: {device}")
-    print(f"[YOLO] torch.cuda.is_available(): {torch.cuda.is_available()}")
-    if torch.cuda.is_available():
-        print(f"[YOLO] CUDA device 0: {torch.cuda.get_device_name(0)}")
-
-    # --- device safety ---
-    if device.startswith("cuda") and not torch.cuda.is_available():
-        device = "cpu"
-    half = bool(half and device.startswith("cuda"))
-
-    model = YOLO(yolo_weights_path)
+    model = get_model(ModelSpec("yolo", str(yolo_weights_path), "roboflow_v9", device=device, imgsz=imgsz, conf=conf, half=half))
 
     t_ms: List[float] = []
     points: List[Optional[List[List[float]]]] = []
@@ -73,32 +53,12 @@ def run_club_model(
                     yield f
 
         for batch in iter_batches(_strided(), chunk_size):
-            results = model.predict(
-                [f.image for f in batch],
-                conf=conf,
-                imgsz=imgsz,
-                device=device,
-                half=half,
-                verbose=False,
-                batch=len(batch),
-            )
-            for f, res in zip(batch, results):
-                kpts = getattr(res, "keypoints", None)
-                boxes = getattr(res, "boxes", None)
-                if kpts is None or boxes is None or len(kpts) == 0 or len(boxes) == 0:
+            for f, det in zip(batch, model.predict([f.image for f in batch])):
+                if det is None:
                     continue
-                best_i = 0
-                confs = boxes.conf
-                if confs is not None and len(confs) > 1:
-                    best_i = int(torch.argmax(confs).detach().cpu().item())
-
-                k = kpts.xy[best_i].detach().cpu()
-                points[f.index] = [[float(k[j, 0]), float(k[j, 1])] for j in range(int(k.shape[0]))]
-                if confs is not None and len(confs) > best_i:
-                    box_conf[f.index] = float(confs[best_i])
-                kc = getattr(kpts, "conf", None)
-                if kc is not None:
-                    kpt_conf[f.index] = [float(v) for v in kc[best_i].detach().cpu().tolist()]
+                points[f.index] = det.xy.astype(float).tolist()
+                box_conf[f.index] = det.box_conf
+                kpt_conf[f.index] = det.conf.astype(float).tolist()
 
     return DetectorStream(info=info, t_ms=t_ms, points=points, box_conf=box_conf, kpt_conf=kpt_conf)
 

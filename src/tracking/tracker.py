@@ -74,6 +74,9 @@ class TrackerConfig:
     cut_step_bh: float = 0.15         # 75th-percentile point jump across the cut
     cut_ratio: float = 4.0            # jump must exceed this x the steadiness on either side
     cut_min_points: int = 5
+    # Long segments are tracked in overlapping blocks so memory does not grow with session length.
+    block_frames: int = 9000          # interior frames per block (~5 min at 30 fps)
+    block_overlap_s: float = 3.0      # context on each side; smoothing influence decays well within this
 
 
 # ---------------------------------------------------------------------------
@@ -103,23 +106,26 @@ def track(seq: SwingSeqV2, cfg: Optional[TrackerConfig] = None) -> SwingSeqV2:
         club = PointTrack.empty(n, seq.club.xy.shape[1])
         club.xy_filt = np.full_like(club.xy, np.nan)
 
+    ov = max(1, int(round(cfg.block_overlap_s * seq.meta.fps)))
     for a, b in bounds:
-        sl = slice(a, b)
-        body_seg = None
-        if seq.body is not None:
-            body_seg, st = _track_body(seq.body._slice(sl), t_s[sl], bh, cfg)
-            _put(body, body_seg, sl)
-            _merge_counts(stats["body"], st)
-        if seq.club is not None:
-            wrists = None
-            if body_seg is not None:
-                # Every wrist estimate (raw at any confidence, and filtered): pose often
-                # mislocates hands under blur, and a background false positive is far from all of them.
-                w = [BodyKpt.L_WRIST, BodyKpt.R_WRIST]
-                wrists = np.concatenate([seq.body.xy[sl][:, w], body_seg.xy_filt[:, w]], axis=1)
-            club_seg, st = _track_club(seq.club._slice(sl), t_s[sl], bh, wrists, cfg)
-            _put(club, club_seg, sl)
-            _merge_counts(stats["club"], st)
+        for ia, ib in _blocks(a, b, cfg.block_frames):
+            ea, eb = max(a, ia - ov), min(b, ib + ov)          # block with context
+            sl, inner = slice(ea, eb), slice(ia - ea, ib - ea)
+            body_seg = None
+            if seq.body is not None:
+                body_seg, st = _track_body(seq.body._slice(sl), t_s[sl], bh, cfg, inner)
+                _put(body, body_seg, sl, inner)
+                _merge_counts(stats["body"], st)
+            if seq.club is not None:
+                wrists = None
+                if body_seg is not None:
+                    # Every wrist estimate (raw at any confidence, and filtered): pose often
+                    # mislocates hands under blur, and a background false positive is far from all of them.
+                    w = [BodyKpt.L_WRIST, BodyKpt.R_WRIST]
+                    wrists = np.concatenate([seq.body.xy[sl][:, w], body_seg.xy_filt[:, w]], axis=1)
+                club_seg, st = _track_club(seq.club._slice(sl), t_s[sl], bh, wrists, cfg, inner)
+                _put(club, club_seg, sl, inner)
+                _merge_counts(stats["club"], st)
 
     if body is not None:
         body.xy, body.conf = seq.body.xy.copy(), seq.body.conf.copy()
@@ -128,7 +134,7 @@ def track(seq: SwingSeqV2, cfg: Optional[TrackerConfig] = None) -> SwingSeqV2:
         club.xy, club.conf = seq.club.xy.copy(), seq.club.conf.copy()
 
     extra = json.loads(json.dumps(seq.extra))
-    extra["tracking"] = {"version": "v2.2", "config": asdict(cfg), "stats": stats}
+    extra["tracking"] = {"version": "v2.3", "config": asdict(cfg), "stats": stats}
     out = replace(seq, meta=replace(seq.meta), body=body, club=club, extra=extra)
     out.validate()
     return out
@@ -153,18 +159,31 @@ def detect_cuts(seq: SwingSeqV2, bh: float, cfg: TrackerConfig) -> list:
     xy, ok = np.concatenate(pts, axis=1).astype(np.float64), np.concatenate(ok, axis=1)
     n, w = xy.shape[0], cfg.cut_window
     scores = np.zeros(n)
-    for i in range(w, n - w + 1):
-        a, b = slice(i - w, i), slice(i, i + w)
-        m = ok[a].all(0) & ok[b].all(0)
-        if m.sum() < cfg.cut_min_points:
-            continue
-        pa, pb = xy[a][:, m], xy[b][:, m]
-        ma, mb = np.median(pa, 0), np.median(pb, 0)
+    if n < 2 * w:
+        return []
+    from numpy.lib.stride_tricks import sliding_window_view as swv
+
+    # Window starting at frame j covers frames j..j+w-1. Candidate i compares window
+    # i-w (before) with window i (after). Processed in blocks to bound memory.
+    win_xy = swv(xy, w, axis=0)                     # [n-w+1, M, 2, w]
+    win_ok = swv(ok, w, axis=0).all(-1)             # [n-w+1, M]
+    block = 4096
+    for s0 in range(w, n - w + 1, block):
+        i = np.arange(s0, min(n - w + 1, s0 + block))
+        pa, pb = win_xy[i - w], win_xy[i]           # [B, M, 2, w]
+        m = win_ok[i - w] & win_ok[i]               # points valid in all 2w frames
+        ma, mb = np.median(pa, -1), np.median(pb, -1)
         step = np.linalg.norm(mb - ma, axis=-1)
-        spread = np.maximum(np.linalg.norm(pa - ma, axis=-1).max(0), np.linalg.norm(pb - mb, axis=-1).max(0))
-        s75, sp75 = np.quantile(step, 0.75), np.quantile(spread, 0.75)
-        if s75 > cfg.cut_step_bh * bh and s75 > cfg.cut_ratio * (sp75 + 0.01 * bh):
-            scores[i] = s75 / (sp75 + 0.01 * bh)
+        spread = np.maximum(np.linalg.norm(pa - ma[..., None], axis=-2).max(-1),
+                            np.linalg.norm(pb - mb[..., None], axis=-2).max(-1))
+        step, spread = np.where(m, step, np.nan), np.where(m, spread, np.nan)
+        enough = m.sum(-1) >= cfg.cut_min_points
+        if not enough.any():
+            continue
+        s75 = _row_quantile(step[enough], 0.75)
+        sp75 = _row_quantile(spread[enough], 0.75)
+        hit = (s75 > cfg.cut_step_bh * bh) & (s75 > cfg.cut_ratio * (sp75 + 0.01 * bh))
+        scores[i[enough][hit]] = (s75 / (sp75 + 0.01 * bh))[hit]
     cuts = []
     for i in np.flatnonzero(scores):
         if scores[i] == scores[max(0, i - w):i + w + 1].max():
@@ -172,9 +191,30 @@ def detect_cuts(seq: SwingSeqV2, bh: float, cfg: TrackerConfig) -> list:
     return cuts
 
 
-def _put(dst: PointTrack, src: PointTrack, sl: slice) -> None:
-    dst.state[sl] = src.state
-    dst.xy_filt[sl] = src.xy_filt
+def _row_quantile(a: np.ndarray, q: float) -> np.ndarray:
+    """Per-row quantile ignoring NaN (linear interpolation, same as np.nanquantile), via one sort."""
+    srt = np.sort(a, axis=-1)                       # NaN sorts last
+    cnt = np.isfinite(a).sum(-1)
+    pos = q * (cnt - 1)
+    lo = np.floor(pos).astype(int)
+    hi = np.minimum(lo + 1, cnt - 1)
+    rows = np.arange(a.shape[0])
+    frac = pos - lo
+    return srt[rows, lo] * (1 - frac) + srt[rows, hi] * frac
+
+
+def _blocks(a: int, b: int, size: int):
+    """Split [a, b) into consecutive interior blocks of at most `size` frames."""
+    starts = list(range(a, b, max(1, size)))
+    return [(s, min(b, s + size)) for s in starts] or [(a, b)]
+
+
+def _put(dst: PointTrack, src: PointTrack, sl: slice, inner: slice) -> None:
+    """Copy the interior of a block result (src covers `sl`) into the full-length track."""
+    lo = sl.start + inner.start
+    hi = sl.start + inner.stop
+    dst.state[lo:hi] = src.state[inner]
+    dst.xy_filt[lo:hi] = src.xy_filt[inner]
 
 
 def _merge_counts(acc: Dict[str, object], new: Dict[str, object]) -> None:
@@ -204,7 +244,8 @@ def body_height_px(seq: SwingSeqV2, min_conf: float = 0.3) -> float:
 # Club
 # ---------------------------------------------------------------------------
 
-def _track_club(club: PointTrack, t_s: np.ndarray, bh: float, wrists: Optional[np.ndarray], cfg: TrackerConfig):
+def _track_club(club: PointTrack, t_s: np.ndarray, bh: float, wrists: Optional[np.ndarray], cfg: TrackerConfig,
+                inner: slice = slice(None)):
     xy = club.xy
     n, k = xy.shape[:2]
     present = np.isfinite(xy).all(axis=-1)          # [N, K]
@@ -217,13 +258,13 @@ def _track_club(club: PointTrack, t_s: np.ndarray, bh: float, wrists: Optional[n
     head = _first_finite(xy, (ClubKpt.HEAD_TOE, ClubKpt.HEAD_HEEL, ClubKpt.HOSEL))
     shaft_len = np.linalg.norm(head - grip, axis=1)
     too_long = det & (shaft_len > cfg.club_max_len_bh * bh)
-    reasons["too_long"] = int(too_long.sum())
+    reasons["too_long"] = int(too_long[inner].sum())
     rejected |= too_long
     if wrists is not None:
         d = np.linalg.norm(wrists - grip[:, None, :], axis=-1)       # [N, n_wrist_estimates]
         d_min = np.nanmin(np.where(np.isfinite(d), d, np.inf), axis=1)
         far = det & np.isfinite(grip).all(axis=1) & np.isfinite(d_min) & (d_min > cfg.grip_wrist_gate_bh * bh)
-        reasons["wrist_gate"] = int((far & ~rejected).sum())
+        reasons["wrist_gate"] = int((far & ~rejected)[inner].sum())
         rejected |= far
 
     # 2) Continuity at physically possible speed
@@ -250,7 +291,7 @@ def _track_club(club: PointTrack, t_s: np.ndarray, bh: float, wrists: Optional[n
                 ok = True
                 break
         discontinuous[i] = not ok
-    reasons["discontinuous"] = int(discontinuous.sum())
+    reasons["discontinuous"] = int(discontinuous[inner].sum())
     rejected |= discontinuous
 
     accepted = present & ~rejected[:, None]
@@ -260,8 +301,8 @@ def _track_club(club: PointTrack, t_s: np.ndarray, bh: float, wrists: Optional[n
     state[est] = PointState.INTERPOLATED
     state[accepted] = PointState.SMOOTHED
     state[present & rejected[:, None]] = PointState.REJECTED
-    stats = {"frames_with_detection": int(det.sum()), "rejected": reasons,
-             "accepted_frames": int(accepted.any(axis=1).sum())}
+    stats = {"frames_with_detection": int(det[inner].sum()), "rejected": reasons,
+             "accepted_frames": int(accepted[inner].any(axis=1).sum())}
     return PointTrack(xy=club.xy.copy(), conf=club.conf.copy(), state=state, xy_filt=xy_filt), stats
 
 
@@ -278,13 +319,13 @@ def _first_finite(xy: np.ndarray, order) -> np.ndarray:
 # Body
 # ---------------------------------------------------------------------------
 
-def _track_body(body: PointTrack, t_s: np.ndarray, bh: float, cfg: TrackerConfig):
+def _track_body(body: PointTrack, t_s: np.ndarray, bh: float, cfg: TrackerConfig, inner: slice = slice(None)):
     xy = body.xy
     conf = np.nan_to_num(body.conf, nan=0.0)
     valid = np.isfinite(xy).all(axis=-1) & (conf >= cfg.min_body_conf)
     work = np.where(valid[..., None], xy, np.nan).astype(np.float32)
     work_conf = np.where(valid, conf, np.nan).astype(np.float32)
-    swaps = _fix_lr_swaps(work, work_conf, valid, bh, cfg)
+    swaps = _fix_lr_swaps(work, work_conf, valid, bh, cfg, inner)
 
     xy_filt, est = smooth_points(work, valid, work_conf, t_s, bh, cfg)
     state = np.full(valid.shape, PointState.MISSING, np.uint8)
@@ -294,9 +335,12 @@ def _track_body(body: PointTrack, t_s: np.ndarray, bh: float, cfg: TrackerConfig
     return PointTrack(xy=body.xy.copy(), conf=body.conf.copy(), state=state, xy_filt=xy_filt), stats
 
 
-def _fix_lr_swaps(work: np.ndarray, conf: np.ndarray, valid: np.ndarray, bh: float, cfg: TrackerConfig) -> Dict[str, int]:
-    """In place: swap a L/R pair when the swapped assignment matches the last known positions much better."""
+def _fix_lr_swaps(work: np.ndarray, conf: np.ndarray, valid: np.ndarray, bh: float, cfg: TrackerConfig,
+                  inner: slice = slice(None)) -> Dict[str, int]:
+    """In place: swap a L/R pair when the swapped assignment matches the last known positions much better.
+    Returns swap counts for frames inside `inner` (block interior)."""
     n = work.shape[0]
+    lo, hi, _ = inner.indices(n)
     counts: Dict[str, int] = {}
     min_move = cfg.swap_min_move_bh * bh
     for l, r in _LR_PAIRS:
@@ -309,7 +353,7 @@ def _fix_lr_swaps(work: np.ndarray, conf: np.ndarray, valid: np.ndarray, bh: flo
                 if same > min_move and swap < cfg.swap_ratio * same:
                     work[i, [l, r]] = work[i, [r, l]]
                     conf[i, [l, r]] = conf[i, [r, l]]
-                    c += 1
+                    c += int(lo <= i < hi)
             if valid[i, l]:
                 ref_l = work[i, l].copy()
             if valid[i, r]:
@@ -325,22 +369,26 @@ def _fix_lr_swaps(work: np.ndarray, conf: np.ndarray, valid: np.ndarray, bh: flo
 
 def smooth_points(xy: np.ndarray, valid: np.ndarray, conf: np.ndarray, t_s: np.ndarray, bh: float, cfg: TrackerConfig) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Kalman + RTS smoothing per keypoint. Returns (xy_filt [N,K,2], estimated [N,K]),
+    Kalman + RTS smoothing for every keypoint at once. Returns (xy_filt [N,K,2], estimated [N,K]),
     where `estimated` marks gap frames that received an estimate (no measurement).
     Frames outside [first, last] measurement, and gaps longer than max_gap_ms, are NaN.
     """
     n, k = valid.shape
     out = np.full((n, k, 2), np.nan, np.float32)
     est = np.zeros((n, k), bool)
+    if n == 0 or not valid.any():
+        return out, est
+    z = xy.astype(np.float64)
+    speed = np.stack([_local_speed(z[:, j], valid[:, j], t_s) for j in range(k)], axis=1)
+    accel = np.clip((speed ** 2) / (cfg.arc_radius_bh * bh), cfg.accel_min_bh * bh, cfg.accel_max_bh * bh)
+    filt = _rts_batch(z, valid, np.nan_to_num(conf, nan=1.0), t_s, accel, bh, cfg)
     for j in range(k):
         v = valid[:, j]
         if not v.any():
             continue
-        cj = np.nan_to_num(conf[:, j], nan=1.0)
-        filt = _rts_2d(xy[:, j].astype(np.float64), v, cj, t_s, bh, cfg)
         gap_ok = _short_gaps(v, t_s, cfg.max_gap_ms / 1000.0)
         keep = v | gap_ok
-        out[keep, j] = filt[keep]
+        out[keep, j] = filt[keep, j]
         est[:, j] = gap_ok
     return out, est
 
@@ -349,8 +397,9 @@ def _short_gaps(valid: np.ndarray, t_s: np.ndarray, max_gap_s: float) -> np.ndar
     """Interior frames without a measurement whose surrounding measurements are <= max_gap_s apart."""
     out = np.zeros_like(valid)
     idx = np.flatnonzero(valid)
-    for a, b in zip(idx[:-1], idx[1:]):
-        if b - a > 1 and (t_s[b] - t_s[a]) <= max_gap_s + 1e-9:
+    for g in np.flatnonzero(np.diff(idx) > 1):
+        a, b = idx[g], idx[g + 1]
+        if (t_s[b] - t_s[a]) <= max_gap_s + 1e-9:
             out[a + 1:b] = True
     return out
 
@@ -362,61 +411,84 @@ def _local_speed(z: np.ndarray, valid: np.ndarray, t_s: np.ndarray) -> np.ndarra
     sp = np.zeros(n)
     if len(idx) < 2:
         return sp
-    seg = np.linalg.norm(np.diff(z[idx], axis=0), axis=1) / np.maximum(np.diff(t_s[idx]), 1e-6)
-    for (a, b), s in zip(zip(idx[:-1], idx[1:]), seg):
-        sp[a:b + 1] = np.maximum(sp[a:b + 1], s)
+    a, b = idx[:-1], idx[1:]
+    seg = np.linalg.norm(z[b] - z[a], axis=1) / np.maximum(t_s[b] - t_s[a], 1e-6)
+    np.maximum.at(sp, a, seg)
+    np.maximum.at(sp, b, seg)
+    for g in np.flatnonzero(b - a > 1):            # spread across gap frames
+        sp[a[g] + 1:b[g]] = np.maximum(sp[a[g] + 1:b[g]], seg[g])
     pad = np.pad(sp, 2, mode="edge")
     return np.max(np.stack([pad[i:i + n] for i in range(5)]), axis=0)
 
 
-def _rts_2d(z: np.ndarray, valid: np.ndarray, conf: np.ndarray, t_s: np.ndarray, bh: float, cfg: TrackerConfig) -> np.ndarray:
-    """Constant-velocity Kalman + RTS for one 2D point. x and y share the model; returns [N, 2]."""
-    n = len(t_s)
-    idx = np.flatnonzero(valid)
-    first, last = int(idx[0]), int(idx[-1])
-    out = np.full((n, 2), np.nan)
-    if first == last:
-        out[first] = z[first]
-        return out
-
-    speed = _local_speed(z, valid, t_s)
-    accel = np.clip((speed ** 2) / (cfg.arc_radius_bh * bh), cfg.accel_min_bh * bh, cfg.accel_max_bh * bh)
+def _rts_batch(z: np.ndarray, valid: np.ndarray, conf: np.ndarray, t_s: np.ndarray, accel: np.ndarray,
+               bh: float, cfg: TrackerConfig) -> np.ndarray:
+    """
+    Constant-velocity Kalman filter + RTS smoother for K points at once (x and y share the
+    model). State per point: (pos, vel) per coordinate; 2x2 covariance shared by x and y.
+    Each point starts at its first measurement. Returns positions [N, K, 2] (NaN before start).
+    """
+    n, k = valid.shape
     r_base = (cfg.meas_sigma_bh * bh) ** 2
-
-    m = last - first + 1
-    xf = np.zeros((m, 2, 2))    # [step, coord, (pos, vel)]
-    pf = np.zeros((m, 2, 2))    # covariance (shared by both coords)
-    xp = np.zeros((m, 2, 2))
-    pp = np.zeros((m, 2, 2))
-    fs = np.zeros((m, 2, 2))
-
-    x = np.stack([z[first], np.zeros(2)], axis=1)          # [coord, state]
-    p = np.diag([r_base, (cfg.accel_max_bh * bh * 0.1) ** 2])
-    for s in range(m):
-        i = first + s
-        dt = max(t_s[i] - t_s[i - 1], 1e-6) if s else 0.0
-        f = np.array([[1.0, dt], [0.0, 1.0]])
-        a = accel[i]
-        q = a * a * np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
-        if s:
-            x = x @ f.T
-            p = f @ p @ f.T + q
-        xp[s], pp[s], fs[s] = x, p, f
-        if valid[i]:
-            r = r_base / max(conf[i], cfg.min_meas_conf)
-            s_var = p[0, 0] + r
-            gain = p[:, 0] / s_var                         # [2]
-            x = x + np.outer(z[i] - x[:, 0], gain)
-            p = p - np.outer(gain, p[0, :])
-            p = 0.5 * (p + p.T)
-        xf[s], pf[s] = x, p
+    v0 = (cfg.accel_max_bh * bh * 0.1) ** 2
+    R = r_base / np.maximum(conf, cfg.min_meas_conf)                # [N, K]
+    x = np.zeros((k, 2, 2))                                           # [K, coord, (pos, vel)]
+    P = np.zeros((k, 3))                                              # [p11, p12, p22] (symmetric)
+    started = np.zeros(k, bool)
+    xf = np.zeros((n, k, 2, 2)); xp = np.zeros((n, k, 2, 2))
+    Pf = np.zeros((n, k, 3)); Pp = np.zeros((n, k, 3))
+    dts = np.diff(t_s, prepend=t_s[0])
+    for i in range(n):
+        if i:
+            dt = max(dts[i], 1e-6)
+            a2 = accel[i] ** 2
+            x = x.copy()
+            x[..., 0] += dt * x[..., 1]
+            p11, p12, p22 = P[:, 0], P[:, 1], P[:, 2]
+            P = np.stack([p11 + 2 * dt * p12 + dt * dt * p22 + a2 * dt ** 4 / 4,
+                          p12 + dt * p22 + a2 * dt ** 3 / 2,
+                          p22 + a2 * dt * dt], axis=1)
+        new = valid[i] & ~started
+        if new.any():
+            x[new, :, 0] = z[i, new]
+            x[new, :, 1] = 0.0
+            P[new] = (r_base, 0.0, v0)
+            started |= new
+        xp[i], Pp[i] = x, P
+        u = valid[i]
+        if u.any():
+            p11, p12, p22 = P[u, 0], P[u, 1], P[u, 2]
+            S = p11 + R[i, u]
+            k0, k1 = p11 / S, p12 / S
+            innov = z[i, u] - x[u, :, 0]                              # [m, 2]
+            x = x.copy()
+            x[u, :, 0] += k0[:, None] * innov
+            x[u, :, 1] += k1[:, None] * innov
+            P = P.copy()
+            P[u] = np.stack([(1 - k0) * p11, (1 - k0) * p12, p22 - k1 * p12], axis=1)
+        xf[i], Pf[i] = x, P
 
     xs = xf.copy()
-    ps = pf.copy()
-    for s in range(m - 2, -1, -1):
-        f = fs[s + 1]
-        c = pf[s] @ f.T @ np.linalg.pinv(pp[s + 1])
-        xs[s] = xf[s] + (xs[s + 1] - xp[s + 1]) @ c.T
-        ps[s] = pf[s] + c @ (ps[s + 1] - pp[s + 1]) @ c.T
-    out[first:last + 1] = xs[:, :, 0]
+    first = np.argmax(valid, axis=0)                                  # first measurement per point
+    has_any = valid.any(axis=0)
+    for i in range(n - 2, -1, -1):
+        act = (i >= first) & has_any
+        if not act.any():
+            continue
+        dt = max(dts[i + 1], 1e-6)
+        f11, f12, f22 = Pf[i, act, 0], Pf[i, act, 1], Pf[i, act, 2]
+        q11, q12, q22 = Pp[i + 1, act, 0], Pp[i + 1, act, 1], Pp[i + 1, act, 2]
+        det = q11 * q22 - q12 * q12
+        det = np.where(np.abs(det) < 1e-12, 1e-12, det)
+        i11, i12, i22 = q22 / det, -q12 / det, q11 / det             # inverse of predicted covariance
+        # A = Pf F^T, F = [[1, dt], [0, 1]]
+        a11, a12, a21, a22 = f11 + dt * f12, f12, f12 + dt * f22, f22
+        c11, c12 = a11 * i11 + a12 * i12, a11 * i12 + a12 * i22
+        c21, c22 = a21 * i11 + a22 * i12, a21 * i12 + a22 * i22
+        d = xs[i + 1, act] - xp[i + 1, act]                           # [m, coord, 2]
+        upd = np.stack([c11[:, None] * d[..., 0] + c12[:, None] * d[..., 1],
+                        c21[:, None] * d[..., 0] + c22[:, None] * d[..., 1]], axis=-1)
+        xs[i, act] = xf[i, act] + upd
+    out = xs[..., 0].copy()                                           # positions [N, K, 2]
+    out[np.arange(n)[:, None] < first[None, :]] = np.nan
     return out
