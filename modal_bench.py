@@ -37,7 +37,7 @@ image = (
 )
 
 
-@app.function(image=image, gpu="T4", timeout=1800, volumes={"/data": data_vol})
+@app.function(image=image, gpu="T4", cpu=4.0, memory=8192, timeout=1800, volumes={"/data": data_vol})
 def bench_clip(clip: str, gpu_label: str) -> dict:
     import numpy as np
     import torch
