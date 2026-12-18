@@ -126,6 +126,9 @@ def main() -> None:
     ap.add_argument("--segment_classifier_threshold", type=float, default=0.5)
     ap.add_argument("--no_focus_swing_motion", action="store_true", help="Do not crop single-swing feedback to the detected swing-motion window")
 
+    ap.add_argument("--phase_backend", default="legacy", choices=["legacy", "v2"], help="Phase labels: legacy club state machine or v2 swing events")
+    ap.add_argument("--handedness", default="right", choices=["right", "left"])
+    ap.add_argument("--no_write_v2", action="store_true", help="Do not write the tracked v2 .npz next to each seq JSON")
     ap.add_argument("--no_pose", action="store_true", help="Disable pose extraction (not recommended)")
     ap.add_argument("--no_club", action="store_true", help="Disable club extraction (not recommended)")
     args = ap.parse_args()
@@ -157,6 +160,9 @@ def main() -> None:
         segment_classifier_model=args.segment_classifier_model if args.segment else None,
         segment_classifier_meta=args.segment_classifier_meta if args.segment else None,
         segment_classifier_threshold=float(args.segment_classifier_threshold),
+        write_v2=not args.no_write_v2,
+        phase_backend=args.phase_backend,
+        handedness=args.handedness,
     )
 
     if args.segment:

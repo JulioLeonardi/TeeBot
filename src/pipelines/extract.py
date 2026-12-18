@@ -23,6 +23,9 @@ from src.detect.phases import detect_phases, phase_bounds
 from src.detect.swing_segments import find_swing_windows, SegmentConfig, drop_tail_pose_windows
 from src.pipelines.postprocess import postprocess, PostprocessConfig
 from src.features.compute import compute_features
+from src.dataio.seq_v2 import from_v1, save_npz
+from src.tracking.tracker import TrackerConfig, track
+from src.events.swing_events import EventConfig, LEGACY_PHASE, detect_events, phase_labels
 
 
 def _label_phases_inplace(seq: SwingSeq) -> None:
@@ -34,6 +37,62 @@ def _label_phases_inplace(seq: SwingSeq) -> None:
     extra["phase_detector"] = "detect.phases.detect_phases"
     extra["phase_detector_version"] = "v1"
     seq.extra = extra
+
+
+def _label_phases_v2_inplace(seq: SwingSeq, events: dict) -> None:
+    """v1 phase labels from v2 events, mapped to the legacy label names the feature code expects."""
+    seq.phase = [LEGACY_PHASE.get(p, "") for p in phase_labels(events, seq.n_frames())]
+    extra = dict(seq.extra or {})
+    extra["phase_bounds"] = {k: [int(v[0]), int(v[1])] for k, v in phase_bounds(seq.phase).items() if k}
+    extra["phase_detector"] = "events.swing_events.detect_events"
+    extra["phase_detector_version"] = "v2"
+    seq.extra = extra
+
+
+def _track_and_detect_v2(
+    raw_seq: SwingSeq,
+    out_npz: Path,
+    *,
+    handedness: str,
+    tracker_cfg: Optional[TrackerConfig],
+    event_cfg: Optional[EventConfig],
+) -> dict:
+    """Raw v1 seq -> tracked SwingSeqV2 with events, saved to out_npz. Returns the events result."""
+    s2 = from_v1(raw_seq)
+    s2.meta.handedness = handedness
+    s2 = track(s2, tracker_cfg)
+    events = detect_events(s2, event_cfg)
+    s2.extra["events"] = events
+    save_npz(s2, out_npz)
+    return events
+
+
+def _label_and_v2(
+    seq: SwingSeq,
+    out_json: Path,
+    *,
+    do_phase_label: bool,
+    phase_backend: str,
+    write_v2: bool,
+    handedness: str,
+    tracker_cfg: Optional[TrackerConfig],
+    event_cfg: Optional[EventConfig],
+) -> None:
+    """Run v2 tracking/events on the RAW seq (before v1 smoothing) and label phases."""
+    events = None
+    if write_v2 or phase_backend == "v2":
+        events = _track_and_detect_v2(
+            seq, out_json.with_suffix(".npz"),
+            handedness=handedness, tracker_cfg=tracker_cfg, event_cfg=event_cfg,
+        )
+    if not do_phase_label:
+        return
+    if phase_backend == "v2":
+        _label_phases_v2_inplace(seq, events)
+    elif phase_backend == "legacy":
+        _label_phases_inplace(seq)
+    else:
+        raise ValueError(f"Unsupported phase_backend: {phase_backend}")
 
 
 def _postprocess_swing(seq: SwingSeq, cfg: Optional[PostprocessConfig]) -> SwingSeq:
@@ -189,6 +248,14 @@ def extract_swingseq(
     # Default-on postprocess (your smoothing)
     do_postprocess: bool = True,
     post_cfg: Optional[PostprocessConfig] = None,
+
+    # v2 tracking + swing events, written as <seq>.npz next to each seq JSON.
+    # phase_backend="v2" also uses the v2 events for the v1 phase labels.
+    write_v2: bool = True,
+    phase_backend: str = "legacy",
+    handedness: str = "right",
+    tracker_cfg: Optional[TrackerConfig] = None,
+    event_cfg: Optional[EventConfig] = None,
 ) -> Union[Path, List[Path]]:
     """
     If segment=False:
@@ -285,9 +352,13 @@ def extract_swingseq(
     # -------------------------
     # No segmentation path
     # -------------------------
+    v2_kwargs = dict(
+        do_phase_label=do_phase_label, phase_backend=phase_backend, write_v2=write_v2,
+        handedness=handedness, tracker_cfg=tracker_cfg, event_cfg=event_cfg,
+    )
+
     if not segment:
-        if do_phase_label:
-            _label_phases_inplace(full_seq)
+        _label_and_v2(full_seq, out_seq_json, **v2_kwargs)
 
         if do_postprocess:
             # If you ever set restrict_to_swing_phases=True, phases should already exist.
@@ -348,13 +419,12 @@ def extract_swingseq(
         }
         sub.extra = ex
 
-        if do_phase_label:
-            _label_phases_inplace(sub)
+        out_i = out_seq_json.with_name(f"{base}_swing{idx}_seq.json")
+        _label_and_v2(sub, out_i, **v2_kwargs)
 
         if do_postprocess:
             sub = _postprocess_swing(sub, post_cfg)
 
-        out_i = out_seq_json.with_name(f"{base}_swing{idx}_seq.json")
         write_swingseq_json(sub, out_i)
         outs.append(out_i)
 
