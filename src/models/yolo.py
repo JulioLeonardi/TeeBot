@@ -39,7 +39,7 @@ class YoloKeypointModel:
     def predict(self, images: List[np.ndarray]) -> List[Optional[Detection]]:
         results = self.model.predict(
             images, conf=self.spec.conf, imgsz=self.spec.imgsz, device=self.device,
-            half=self.half, verbose=False, batch=len(images),
+            quantize=16 if self.half else None, verbose=False, batch=len(images),
         )
         return [_best(r) for r in results]
 

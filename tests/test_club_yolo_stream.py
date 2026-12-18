@@ -37,11 +37,13 @@ class FakeYOLO:
     """Even frames: two detections (second is better). Odd frames: nothing."""
 
     loads = 0
+    last_kwargs = None
 
     def __init__(self, _weights):
         FakeYOLO.loads += 1
 
-    def predict(self, images, **_):
+    def predict(self, images, **kwargs):
+        FakeYOLO.last_kwargs = kwargs
         out = []
         for img in images:
             fid = int(img[0, 0, 0])
@@ -92,6 +94,13 @@ class TestRunClubModel(unittest.TestCase):
         cap = FakeCapture([True] * 6, [i * 33.0 for i in range(6)])
         s = self._run(cap, frame_stride=4)
         self.assertEqual([p is not None for p in s.points], [True, False, False, False, True, False])
+
+    def test_predict_kwargs_no_deprecated_half(self):
+        # ultralytics 8.4 replaced half= with quantize=; FP32 (None) on CPU.
+        self._run(FakeCapture([True] * 3, [0, 33, 66]))
+        self.assertNotIn("half", FakeYOLO.last_kwargs)
+        self.assertIsNone(FakeYOLO.last_kwargs["quantize"])
+        self.assertEqual(FakeYOLO.last_kwargs["device"], "cpu")
 
     def test_backward_compatible_wrapper(self):
         cap = FakeCapture([True] * 3, [0, 33, 66], fps=30.0, w=8, h=6)
