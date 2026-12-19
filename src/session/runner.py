@@ -91,6 +91,9 @@ def _stage_a(video: str, out: Path, cfg: SessionConfig, manifest: Dict[str, Any]
     models = {name: registry.get_model(spec) for name, spec in (("pose", cfg.pose), ("club", cfg.club)) if spec is not None}
     if not models:
         raise ValueError("SessionConfig needs at least one of pose / club models.")
+    for m in models.values():
+        if hasattr(m, "reset"):
+            m.reset()                 # models are cached across videos; drop frame-to-frame state
     chunks_dir = out / "chunks"
     chunks_dir.mkdir(exist_ok=True)
     done = int(manifest["progress"]["frames_done"])

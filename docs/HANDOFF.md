@@ -181,11 +181,47 @@ Swing3 pixels are native 1920×1080.
 - **One seed per run**, so differences of about 0.03 may be noise.
 
 **Next steps for Stage 1** (recall without false positives):
-1. In the session runner, when the detector misses, use the tracker's predicted box, as in CADDIE's Kalman + EMA box smoothing and box interpolation [CADDIE §3.3]. Stage 2 is robust to box error by design: it was trained with jitter.
+1. ~~When the detector misses, use a predicted box [CADDIE §3.3].~~ Done: see §3.5.
 2. A larger detector (YOLO11s) with more varied negatives.
 3. Negative footage from a second location, to get a fair false-positive number.
 
 Weights: `/data/runs/club/{det_v11n_neg,kpt_atto_v1}` on the Volume; local copies in `data/models/club_runs/`. Results are in `data/outputs/club_train/` and `data/outputs/club_eval/v8nneg_atto_*.json`.
+
+### 3.5 Box fallback when Stage 1 misses (measured 2026-12-18, CPU)
+
+`TwoStageClubModel` (`src/models/two_stage.py`) now handles Stage 1 misses [CADDIE §3.3]:
+- When the detector misses a frame, Stage 2 runs on a box predicted from the previous frames' keypoints. The box moves at constant velocity and is sized like a labelled box (1.36× keypoint extent).
+- At most `fallback_frames` (5) misses in a row are filled. A result is kept only if the mean heatmap peak is ≥ `fallback_min_conf` (0.3).
+- These detections have `box_conf = 0.0`, and they still pass through the tracker's gates in Stage B.
+- The model expects consecutive frames. The session runner resets it at the start of each video.
+- `scripts/eval_club.py --sequential` runs every video frame in order, as the runner does. Without that flag, the fallback is off.
+
+Results with `v8n_neg` → `kpt_atto_v1`, Swing3 test (194 labelled frames, all 595 frames run in order):
+
+| Fallback | Detected | PCK@5 px | PCK@10 px | PCK@0.1·shaft | Median error | False positives / 1000 (nature clip) |
+|---|---|---|---|---|---|---|
+| off | 0.74 | 0.60 | 0.68 | 0.71 | 2.7 px | 2.0 |
+| 5 frames, conf ≥ 0.5 | 0.74 | 0.60 | 0.68 | 0.71 | 2.7 px | – |
+| **5 frames, conf ≥ 0.3 (default)** | **0.81** | **0.64** | **0.73** | **0.76** | **2.8 px** | **2.0** |
+| 5 frames, conf ≥ 0.2 | 0.82 | 0.64 | 0.74 | 0.77 | 2.8 px | – |
+| 5 frames, conf ≥ 0.1 | 0.84 | 0.66 | 0.75 | 0.78 | 2.8 px | – |
+| 5 frames, conf ≥ 0.0 | 0.85 | 0.66 | 0.75 | 0.78 | 2.8 px | 10.4 |
+
+At conf ≥ 0.3, a fallback of 10 or 15 frames gives the same numbers as 5, because low confidence ends the gap first.
+
+**Reading:**
+- At the default setting, frames with a club rise from 0.74 to 0.81 and PCK@0.1·shaft from 0.71 to 0.76. False positives don't change (2.0 / 1000).
+- Thresholds of 0.1–0.2 add about 0.02 PCK, but their false-positive rate wasn't measured. Thresholds near 0 multiply false positives by 5.
+- **Full session on Swing3** (`yolo11m-pose` + two-stage, CPU; outputs in `data/outputs/fallback_session/`):
+  - The fallback adds 28 club frames (436 → 464). The tracker rejects none of them as discontinuous; wrist-gate rejections stay at 32.
+  - Swing 2's impact moves from frame 460 to frame **467**. The labelled clubhead is lowest at frame 468 (labels every 3 frames), so the error drops from 8 frames to 1.
+  - Event confidences rise: swing 1 top 0.61 → 0.76 and impact 0.68 → 0.75; swing 2 impact 0.35 → 0.67. Swing 1's events don't move; its impact, frame 132, matches its labels.
+  - Swing 2's top still says "club estimate disagrees with hands" (confidence 0.27).
+- **Caveats:**
+  - One test clip, one seed.
+  - Comp-2 has no video locally, so the fallback can't be measured on it.
+  - The fallback settings aren't part of `ModelSpec`, so the session's resume key doesn't include them.
+  - A two-stage `"a|b"` weights string hashes as `"missing"` in `SessionConfig.inference_key`, so a changed weight file isn't caught on resume.
 
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.

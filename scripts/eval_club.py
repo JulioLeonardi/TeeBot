@@ -56,6 +56,35 @@ def predict_all(model, images: list, batch: int) -> list:
     return preds
 
 
+def predict_sequential(model, video: Path, wanted: set, batch: int):
+    """Run the model on EVERY frame up to the last wanted one, in order (as the session runner does);
+    return (images, predictions) of the wanted frames."""
+    images, preds, buf = {}, {}, []
+    cap = cv2.VideoCapture(str(video))
+
+    def flush():
+        for (i, img), p in zip(buf, model.predict([b[1] for b in buf])):
+            if i in wanted:
+                images[i], preds[i] = img, p
+        buf.clear()
+
+    i = 0
+    while i <= max(wanted):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        buf.append((i, frame))
+        if len(buf) == batch:
+            flush()
+        i += 1
+    if buf:
+        flush()
+    cap.release()
+    if wanted - preds.keys():
+        raise RuntimeError(f"{video}: could not read frames {sorted(wanted - preds.keys())[:5]}...")
+    return images, preds
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--weights", required=True, help="Model weights; for --kind club_two_stage: '<detector.pt>|<heatmap.pt>'")
@@ -68,6 +97,10 @@ def main() -> None:
     ap.add_argument("--imgsz", type=int, default=ModelSpec.imgsz)
     ap.add_argument("--conf", type=float, default=ModelSpec.conf)
     ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--sequential", action="store_true",
+                    help="Run on every video frame in order (needed for frame-to-frame state, e.g. the two-stage box fallback)")
+    ap.add_argument("--fallback_frames", type=int, help="club_two_stage: max consecutive fallback frames (0 = off)")
+    ap.add_argument("--fallback_min_conf", type=float, help="club_two_stage: min mean heatmap peak for a fallback")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -76,23 +109,41 @@ def main() -> None:
     recs = [r for r in manifest["images"] if r["split"] == args.split]
     model = registry.get_model(ModelSpec(args.kind, args.weights, "roboflow_v9", device=args.device,
                                          imgsz=args.imgsz, conf=args.conf))
+    for name in ("fallback_frames", "fallback_min_conf"):
+        if getattr(args, name) is not None:
+            setattr(model, name, getattr(args, name))
 
     by_video = defaultdict(list)
     for r in recs:
         by_video[r["video"]].append(r)
     results = {"kind": args.kind, "weights": args.weights, "split_dir": str(split_dir), "split": args.split,
-               "device": model.device, "imgsz": args.imgsz, "conf": args.conf, "per_video": {}}
+               "device": model.device, "imgsz": args.imgsz, "conf": args.conf, "sequential": args.sequential,
+               "fallback": {k: getattr(model, k) for k in ("fallback_frames", "fallback_min_conf") if hasattr(model, k)},
+               "per_video": {}}
     all_samples = []
     for video, vrecs in sorted(by_video.items()):
         vpath = Path(args.videos) / f"{video}.mp4" if args.videos else None
-        if vpath is not None and vpath.exists():
-            frames = read_frames(vpath, [r["frame"] for r in vrecs])
+        if hasattr(model, "reset"):
+            model.reset()
+        if vpath is not None and vpath.exists() and args.sequential:
+            frames, preds_by_frame = predict_sequential(model, vpath, {r["frame"] for r in vrecs}, args.batch)
             images = [frames[r["frame"]] for r in vrecs]
-            source = "native video frames"
+            preds = [preds_by_frame[r["frame"]] for r in vrecs]
+            source = "native video frames, every frame in order"
         else:
-            images = [cv2.imread(str(split_dir / args.split / "images" / r["name"])) for r in vrecs]
-            source = "exported images (stretched to 1280x720)"
-        preds = predict_all(model, images, args.batch)
+            if vpath is not None and vpath.exists():
+                frames = read_frames(vpath, [r["frame"] for r in vrecs])
+                images = [frames[r["frame"]] for r in vrecs]
+                source = "native video frames"
+            else:
+                images = [cv2.imread(str(split_dir / args.split / "images" / r["name"])) for r in vrecs]
+                source = "exported images (stretched to 1280x720)"
+            fb = getattr(model, "fallback_frames", None)
+            if fb is not None:
+                model.fallback_frames = 0          # labelled frames are not consecutive
+            preds = predict_all(model, images, args.batch)
+            if fb is not None:
+                model.fallback_frames = fb
         samples = []
         for r, img, det in zip(vrecs, images, preds):
             h, w = img.shape[:2]
@@ -106,6 +157,8 @@ def main() -> None:
     if args.negatives:
         n = hits = 0
         for path in args.negatives:
+            if hasattr(model, "reset"):
+                model.reset()
             with VideoSource(path) as src:
                 buf = []
                 for fr in src:

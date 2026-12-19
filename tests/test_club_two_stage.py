@@ -84,7 +84,7 @@ class TestTwoStageAdapter(unittest.TestCase):
     def test_best_box_crop_and_back_to_image_coords(self):
         det = FakeDetector()
         m = TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu"),
-                              detector=det, keypointer=FakeKeypointer())
+                              detector=det, keypointer=FakeKeypointer(), fallback_frames=0)
         imgs = [np.zeros((480, 640, 3), np.uint8)] * 2
         out = m.predict(imgs)
         self.assertIsNone(out[1])
@@ -93,6 +93,41 @@ class TestTwoStageAdapter(unittest.TestCase):
         self.assertAlmostEqual(out[0].box_conf, 0.9, places=5)
         self.assertNotIn("half", det.kwargs)
         self.assertIsNone(det.kwargs["quantize"])
+
+    def _model(self, boxes_per_frame, **kw):
+        class SeqDetector:
+            def predict(self, images, **kwargs):
+                return [_Res(_Boxes(*boxes_per_frame.pop(0))) for _ in images]
+
+        return TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu"),
+                                 detector=SeqDetector(), keypointer=FakeKeypointer(), **kw)
+
+    def test_fallback_box_fills_short_detector_gaps(self):
+        hit, miss = ([[300, 200, 40, 80]], [0.9]), (np.zeros((0, 4)), [])
+        m = self._model([hit, miss, miss, miss], fallback_frames=2, fallback_min_conf=0.5)
+        out = m.predict([np.zeros((480, 640, 3), np.uint8)] * 4)
+        self.assertAlmostEqual(out[0].box_conf, 0.9, places=5)
+        for d in out[1:3]:                                   # tracked box, marked with box_conf 0
+            self.assertEqual(d.box_conf, 0.0)
+            np.testing.assert_allclose(d.xy, [[300, 200]] * 3, atol=1e-3)
+        self.assertIsNone(out[3])                            # gap longer than fallback_frames
+
+    def test_fallback_needs_confident_heatmap_and_is_cleared_by_reset(self):
+        hit, miss = ([[300, 200, 40, 80]], [0.9]), (np.zeros((0, 4)), [])
+        img = [np.zeros((480, 640, 3), np.uint8)]
+        m = self._model([hit, miss], fallback_min_conf=0.9)  # fake peaks are 0.8
+        self.assertIsNone(m.predict(img * 2)[1])
+        m = self._model([hit, miss, miss])
+        m.predict(img)
+        m.reset()
+        self.assertIsNone(m.predict(img)[0])                 # no history after reset
+        m.fallback_frames = 0
+        self.assertIsNone(m.predict(img)[0])
+
+    def test_predicted_box_uses_last_velocity(self):
+        m = self._model([])
+        m._track = [np.array([100.0, 50.0, 60.0]), np.array([110.0, 45.0, 64.0])]
+        self.assertEqual(m._predicted_box(), (120.0, 40.0, 64.0, 64.0))
 
     def test_network_shapes(self):
         net = ch.ClubHeatmapNet(pretrained=False, drop_path=0.0).eval()
