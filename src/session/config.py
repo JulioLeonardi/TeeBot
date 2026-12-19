@@ -79,8 +79,8 @@ class SessionConfig:
     def inference_key(self) -> str:
         """Hash of everything that changes Stage A output (models + dedupe), for resume safety."""
         payload = {
-            "pose": None if self.pose is None else {**dataclasses.asdict(self.pose), "weights_sha": file_digest(self.pose.weights)},
-            "club": None if self.club is None else {**dataclasses.asdict(self.club), "weights_sha": file_digest(self.club.weights)},
+            "pose": None if self.pose is None else {**dataclasses.asdict(self.pose), "weights_sha": weights_digest(self.pose.weights)},
+            "club": None if self.club is None else {**dataclasses.asdict(self.club), "weights_sha": weights_digest(self.club.weights)},
             "dedupe": self.dedupe, "dedupe_max_diff": self.dedupe_max_diff,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
@@ -99,6 +99,11 @@ def _override(obj, values: Dict[str, Any]):
     if bad:
         raise ValueError(f"Unknown {type(obj).__name__} keys: {sorted(bad)}")
     return dataclasses.replace(obj, **values)
+
+
+def weights_digest(weights: str) -> str:
+    """file_digest of each file in a weights string ('a.pt', or 'det.pt|heatmap.pt' for club_two_stage)."""
+    return "|".join(file_digest(w) for w in weights.split("|"))
 
 
 def file_digest(path: Union[str, Path], *, edge_bytes: int = 1 << 20) -> str:

@@ -4,14 +4,14 @@ Stage 1 = Ultralytics YOLO box detector on the full frame (our choice; CADDIE us
 Stage 2 = heatmap keypointer on a padded square crop (src/models/club_heatmap.py).
 
 ModelSpec("club_two_stage", "<detector.pt>|<heatmap.pt>", "roboflow_v9", ...): `conf`, `imgsz`
-and `half` apply to Stage 1. Keypoint confidences are the Stage 2 heatmap peaks.
+and `half` apply to Stage 1; `fallback_frames` / `fallback_min_conf` set the box fallback. Keypoint confidences are the Stage 2 heatmap peaks.
 
 Box fallback [CADDIE §3.3, box propagation between frames]: `predict` assumes its images are
 CONSECUTIVE video frames (as in the session runner). When Stage 1 misses, Stage 2 runs on a box
 predicted from the last frames' keypoints (constant velocity), for at most `fallback_frames`
 frames in a row; the result is kept only if the mean heatmap peak is >= `fallback_min_conf`.
-Such detections have box_conf = 0.0. Call `reset()` before a new video; set
-`fallback_frames = 0` when frames are not consecutive.
+Such detections have box_conf = 0.0. Call `reset()` before a new video; use
+`fallback_frames=0` when frames are not consecutive.
 """
 
 from __future__ import annotations
@@ -28,8 +28,7 @@ BOX_PER_KPT_EXTENT = 1.36   # median labelled box side / keypoint extent (long s
 
 
 class TwoStageClubModel:
-    def __init__(self, spec: ModelSpec, detector=None, keypointer=None,
-                 fallback_frames: int = 5, fallback_min_conf: float = 0.3):
+    def __init__(self, spec: ModelSpec, detector=None, keypointer=None):
         from src.models.club_heatmap import load_heatmap_model
 
         self.spec = spec
@@ -38,7 +37,7 @@ class TwoStageClubModel:
         det_w, kpt_w = spec.weights.split(SEP)
         self.detector = detector if detector is not None else construct_yolo(det_w)
         self.keypointer = keypointer if keypointer is not None else load_heatmap_model(kpt_w, self.device)
-        self.fallback_frames, self.fallback_min_conf = fallback_frames, fallback_min_conf
+        self.fallback_frames, self.fallback_min_conf = spec.fallback_frames, spec.fallback_min_conf
         self.reset()
 
     def reset(self) -> None:

@@ -31,6 +31,9 @@ class ModelSpec:
     imgsz: int = 640
     conf: float = 0.15
     half: bool = True
+    # club_two_stage only: box fallback when Stage 1 misses (src/models/two_stage.py)
+    fallback_frames: int = 5
+    fallback_min_conf: float = 0.3
 
 
 class KeypointModel(Protocol):

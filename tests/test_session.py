@@ -145,6 +145,20 @@ class TestConfigAndSegmentation(unittest.TestCase):
         with self.assertRaises(ValueError):
             SessionConfig.from_dict({"tracker": {"max_gap": 1}})
 
+    def test_inference_key_covers_two_stage_weights_and_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            det, kpt = os.path.join(d, "det.pt"), os.path.join(d, "kpt.pt")
+            for p in (det, kpt):
+                with open(p, "wb") as f:
+                    f.write(b"v1")
+            club = {"kind": "club_two_stage", "weights": f"{det}|{kpt}"}
+            key = SessionConfig.from_dict({"club": club}).inference_key()
+            self.assertNotEqual(key, SessionConfig.from_dict({"club": {**club, "fallback_frames": 0}}).inference_key())
+            self.assertNotEqual(key, SessionConfig.from_dict({"club": {**club, "fallback_min_conf": 0.5}}).inference_key())
+            with open(kpt, "wb") as f:
+                f.write(b"v2-longer")                      # changing either file must change the key
+            self.assertNotEqual(key, SessionConfig.from_dict({"club": club}).inference_key())
+
     def test_windows_do_not_cross_cuts(self):
         a, b = make_swing(fps=30.0, noise_px=1.0), make_swing(fps=30.0, noise_px=1.0, seed=1)
         n = len(a["t"])

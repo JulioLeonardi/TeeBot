@@ -99,8 +99,10 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--sequential", action="store_true",
                     help="Run on every video frame in order (needed for frame-to-frame state, e.g. the two-stage box fallback)")
-    ap.add_argument("--fallback_frames", type=int, help="club_two_stage: max consecutive fallback frames (0 = off)")
-    ap.add_argument("--fallback_min_conf", type=float, help="club_two_stage: min mean heatmap peak for a fallback")
+    ap.add_argument("--fallback_frames", type=int, default=ModelSpec.fallback_frames,
+                    help="club_two_stage: max consecutive fallback frames (0 = off)")
+    ap.add_argument("--fallback_min_conf", type=float, default=ModelSpec.fallback_min_conf,
+                    help="club_two_stage: min mean heatmap peak for a fallback")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -108,10 +110,8 @@ def main() -> None:
     manifest = json.loads((split_dir / "split_manifest.json").read_text(encoding="utf-8"))
     recs = [r for r in manifest["images"] if r["split"] == args.split]
     model = registry.get_model(ModelSpec(args.kind, args.weights, "roboflow_v9", device=args.device,
-                                         imgsz=args.imgsz, conf=args.conf))
-    for name in ("fallback_frames", "fallback_min_conf"):
-        if getattr(args, name) is not None:
-            setattr(model, name, getattr(args, name))
+                                         imgsz=args.imgsz, conf=args.conf, fallback_frames=args.fallback_frames,
+                                         fallback_min_conf=args.fallback_min_conf))
 
     by_video = defaultdict(list)
     for r in recs:

@@ -220,8 +220,7 @@ At conf ≥ 0.3, a fallback of 10 or 15 frames gives the same numbers as 5, beca
 - **Caveats:**
   - One test clip, one seed.
   - Comp-2 has no video locally, so the fallback can't be measured on it.
-  - The fallback settings aren't part of `ModelSpec`, so the session's resume key doesn't include them.
-  - A two-stage `"a|b"` weights string hashes as `"missing"` in `SessionConfig.inference_key`, so a changed weight file isn't caught on resume.
+- **Settings:** `fallback_frames` and `fallback_min_conf` are `ModelSpec` fields, so they can be set in the session YAML, e.g. `club: {kind: club_two_stage, weights: "det.pt|kpt.pt", fallback_frames: 5}`. They are part of the resume key, and so is each file of a two-stage weights string.
 
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.

@@ -83,8 +83,8 @@ class FakeKeypointer(torch.nn.Module):
 class TestTwoStageAdapter(unittest.TestCase):
     def test_best_box_crop_and_back_to_image_coords(self):
         det = FakeDetector()
-        m = TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu"),
-                              detector=det, keypointer=FakeKeypointer(), fallback_frames=0)
+        m = TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu", fallback_frames=0),
+                              detector=det, keypointer=FakeKeypointer())
         imgs = [np.zeros((480, 640, 3), np.uint8)] * 2
         out = m.predict(imgs)
         self.assertIsNone(out[1])
@@ -99,8 +99,8 @@ class TestTwoStageAdapter(unittest.TestCase):
             def predict(self, images, **kwargs):
                 return [_Res(_Boxes(*boxes_per_frame.pop(0))) for _ in images]
 
-        return TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu"),
-                                 detector=SeqDetector(), keypointer=FakeKeypointer(), **kw)
+        return TwoStageClubModel(ModelSpec("club_two_stage", "d.pt|k.pt", "roboflow_v9", device="cpu", **kw),
+                                 detector=SeqDetector(), keypointer=FakeKeypointer())
 
     def test_fallback_box_fills_short_detector_gaps(self):
         hit, miss = ([[300, 200, 40, 80]], [0.9]), (np.zeros((0, 4)), [])
