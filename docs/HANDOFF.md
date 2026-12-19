@@ -148,6 +148,45 @@ Swing3 frame by frame (CPU, conf 0.15). "Correct" means every labelled keypoint 
 
 Weights: `/data/runs/club/<name>/weights/best.pt` on the Volume; local copies in `data/models/club_runs/` (git-ignored).
 
+### 3.4 Two-stage club model (measured 2026-12-18)
+
+Stage 2 is `kpt_atto_v1`: the CADDIE-style heatmap keypointer (`src/models/club_heatmap.py`), 120 epochs on `club_split_v1`, seed 0. Two Stage 1 options are compared:
+- `det_v11n_neg`: a YOLO11n box detector, `best.pt` recipe, trained on `club_split_v1_neg`.
+- `v8n_neg`: its boxes, reused as Stage 1.
+
+| Model | Swing3 detected | PCK@5 px | PCK@10 px | PCK@0.1·shaft | Grip PCK@0.1·shaft | Median error | Comp-2 PCK@0.1·shaft | False positives / 1000 |
+|---|---|---|---|---|---|---|---|---|
+| `v8n_baseline` (single stage) | 0.87 | 0.08 | 0.22 | 0.52 | 0.43 | 15.0 px | 0.61 | 361 |
+| `v8n_neg` (single stage) | 0.74 | 0.10 | 0.31 | 0.56 | 0.50 | 11.9 px | 0.55 | 2.0 |
+| **`det_v11n_neg` → `kpt_atto_v1`** (GPU) | 0.81 | **0.60** | **0.70** | **0.72** | **0.70** | **3.0 px** | **0.81** | 24.6 |
+| **`v8n_neg` → `kpt_atto_v1`** (CPU) | 0.74 | **0.60** | 0.68 | 0.71 | 0.66 | **2.7 px** | 0.77 | **2.0** |
+
+Swing3 pixels are native 1920×1080.
+
+**Reading:**
+- **Stage 2 fixes localization.** On Swing3:
+  - Median error drops 5×, from 12–15 px to about 3 px.
+  - PCK@10 px rises from 0.22–0.31 to about 0.70.
+  - The grip, the hardest keypoint, rises from 0.43–0.50 to 0.66–0.70.
+  - Comp-2 rises from 0.55–0.61 to 0.77–0.81.
+  - This matches CADDIE's finding that a heatmap Stage 2 is what makes the difference [CADDIE §4.1].
+- **Stage 1 is now the limit.** With `v8n_neg` boxes, 95% of detected frames are correct within 0.1·shaft (0.71 of 0.74). PCK levels off at about the detection rate.
+- **The Stage 1 choice is a trade-off:**
+  - `det_v11n_neg`: more frames detected (0.81), but 24.6 false positives / 1000.
+  - `v8n_neg`: fewer detected (0.74), but 2.0 / 1000.
+- **Stage 1 box metrics** for `det_v11n_neg`:
+  - Comp-2: P 0.91, R 0.78, mAP50 0.88.
+  - Swing3: P 0.75, R 0.61, mAP50 0.60, mAP50-95 0.19. Boxes around the thin club fit loosely.
+- **Stage 2 overfits after epoch 14.** Valid PCK@0.1·shaft with labelled boxes peaks at 0.84 at epoch 14 and ends at 0.78. `best.pt` is the epoch-14 checkpoint, selected on Comp-2. That makes the Comp-2 numbers slightly optimistic; Swing3 is unaffected. Shorter training or stronger augmentation is worth trying.
+- **One seed per run**, so differences of about 0.03 may be noise.
+
+**Next steps for Stage 1** (recall without false positives):
+1. In the session runner, when the detector misses, use the tracker's predicted box, as in CADDIE's Kalman + EMA box smoothing and box interpolation [CADDIE §3.3]. Stage 2 is robust to box error by design: it was trained with jitter.
+2. A larger detector (YOLO11s) with more varied negatives.
+3. Negative footage from a second location, to get a fair false-positive number.
+
+Weights: `/data/runs/club/{det_v11n_neg,kpt_atto_v1}` on the Volume; local copies in `data/models/club_runs/`. Results are in `data/outputs/club_train/` and `data/outputs/club_eval/v8nneg_atto_*.json`.
+
 **Evaluation details to keep fixed:**
 - Report PCK in **full-image pixels** at 30 fps footage, and also normalized by shaft length.
 - CADDIE's 88.5% PCK@5 is in 360×360 crop space at 200–300 fps, so it isn't comparable [CADDIE §3.1, §4].
