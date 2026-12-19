@@ -1,0 +1,20 @@
+# Tested together on Python 3.12 (local CPU) and on Modal (CUDA). modal_app.py and
+# modal_bench.py install this same file, so keep the pins in one place.
+# On Linux, the PyPI torch wheel is the CUDA build; on Windows it is the CPU build.
+numpy==2.2.6
+scipy==1.18.1
+pandas==3.1.2
+opencv-python==5.1.0.95
+scikit-learn==1.10.0
+joblib==1.6.0
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.4.245
+psutil==7.2.2
+pyyaml==6.0.5
+# Stage 2 of the two-stage club model (ConvNeXtV2-Atto backbone)
+timm==1.0.32
+huggingface_hub==2.8.0
+safetensors==0.8.0
+# mediapipe is optional: only the legacy MediaPipe pose backend needs it, and that
+# backend is broken on current mediapipe (issue #1). YOLO pose is the working backend.

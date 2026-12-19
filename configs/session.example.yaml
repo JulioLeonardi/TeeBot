@@ -1,0 +1,29 @@
+# Example settings for the session runner:
+#   python -m src.session.runner --video V.mp4 --out OUT --config configs/session.example.yaml
+# Every key is optional; omitted keys keep the defaults in src/session/config.py.
+# Unknown keys are rejected, so typos fail loudly.
+
+pose:
+  weights: yolo11m-pose.pt          # COCO-17 YOLO pose model
+  device: auto                      # auto | cpu | cuda:0
+  conf: 0.2
+club:
+  weights: data/models/YOLO/best.pt # Roboflow "Golf Club Keypoints" v9 schema (grip, heel, toe)
+  device: auto
+  conf: 0.15
+
+handedness: right
+batch_size: 16
+chunk_frames: 900          # resume granularity (frames per on-disk chunk)
+dedupe: true               # reuse results for repeated frames (common in slow-motion exports)
+release_models: false      # keep models loaded for the next session in this process
+
+tracker:
+  max_gap_ms: 100          # longest gap filled with estimates
+  grip_wrist_gate_bh: 0.3  # club grip must be within this many body heights of a wrist
+
+segmentation:
+  min_gap_s: 2.0           # minimum time between two swings
+
+events:
+  still_min_s: 0.2         # still period that counts as address / finish

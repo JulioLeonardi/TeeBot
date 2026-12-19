@@ -17,28 +17,17 @@ MAX_BYTES   = 50 * 1024 * 1024  # 50 MB — stay under Modal's ~60 MB payload li
 
 # ── Images ────────────────────────────────────────────────────────────────────
 
+POSE_WEIGHTS = "/app/weights/yolo11m-pose.pt"
+
 gpu_image = (
-    modal.Image.debian_slim(python_version="3.11")
-    .apt_install(["libgl1-mesa-glx", "libglib2.0-0", "ffmpeg"])
-    .pip_install(
-        "torch==2.2.2", "torchvision==0.17.2",
-        extra_index_url="https://download.pytorch.org/whl/cu121",
-    )
-    .pip_install([
-        "numpy<2",
-        "ultralytics>=8.0.0",
-        "opencv-python-headless>=4.8",
-        "pandas>=1.5",
-        "scikit-learn>=1.3",
-        "joblib>=1.3",
-        "pyyaml>=6.0",
-        "scipy>=1.10",
-    ])
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install(["libgl1", "libglib2.0-0", "ffmpeg"])
+    .pip_install_from_requirements("requirements.txt")
+    # Pose weights are not in the repo: let Ultralytics download them once, at build time.
+    .run_commands("mkdir -p /app/weights && cd /app/weights && python -c \"from ultralytics import YOLO; YOLO('yolo11m-pose.pt')\"")
     .env({"PYTHONPATH": "/app"})
     .add_local_dir("src",               remote_path="/app/src")
     .add_local_dir("data/models",       remote_path="/app/data/models")
-    .add_local_dir("data/yolov8_club",  remote_path="/app/data/yolov8_club")
-    .add_local_dir("data/yolo_pose",    remote_path="/app/data/yolo_pose")
 )
 
 web_image = (
@@ -84,8 +73,8 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
             extract_swingseq(
                 video_path=video_path,
                 out_seq_json=seq_json,
-                yolo_weights_path="/app/data/yolov8_club/best.pt",
-                pose_weights_path="/app/data/yolo_pose/yolo11m-pose.pt",
+                yolo_weights_path="/app/data/models/YOLO/best.pt",
+                pose_weights_path=POSE_WEIGHTS,
                 yolo_device="cuda:0",
                 pose_device="cuda:0",
                 pose_backend="yolo",
@@ -203,7 +192,7 @@ def web():
 
         video_bytes = await file.read()
         if len(video_bytes) > MAX_BYTES:
-            raise HTTPException(413, detail="Video exceeds 150 MB limit.")
+            raise HTTPException(413, detail=f"Video exceeds {MAX_BYTES // (1024 * 1024)} MB limit.")
 
         job_id = str(uuid.uuid4())
         job_dict[job_id] = {"status": "queued"}

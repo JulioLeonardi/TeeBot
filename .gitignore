@@ -216,3 +216,11 @@ data/yolov8_club/
 data/yolo_pose/
 data/yolov8/
 bundle/
+data/models/YOLO/
+
+# Third-party papers (not ours to redistribute)
+CADDIE.pdf
+data/annotated_frames/
+data/negative_videos/
+data/models/club_runs/
+/*.pt

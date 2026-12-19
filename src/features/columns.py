@@ -33,9 +33,11 @@ FEATURE_COLUMNS = [
     "hip_sway_x_w",                  # lateral hip-center sway (std), normalized by width
     "hip_sway_y_h",                  # vertical hip-center sway (std), normalized by height
     "shoulder_sway_x_w",             # lateral shoulder-center sway (std), normalized by width
-    "spine_angle_change_deg",        # change in spine angle from Address->Impact (deg), proxy
-    "pelvis_tilt_change_deg",        # pelvis line angle change Address->Impact (deg), proxy
-    "shoulder_turn_change_deg",      # shoulder line angle change Address->Impact (deg), proxy
+    # NOTE: the three angle features below are 2D image-plane angles, not body rotations.
+    # Names are kept for model compatibility; see src/analysis/metrics.py for labelled 2D measurements.
+    "spine_angle_change_deg",        # change in hip->shoulder line angle in the image, Address->Impact (deg)
+    "pelvis_tilt_change_deg",        # change in hip-to-hip line angle in the image, Address->Impact (deg)
+    "shoulder_turn_change_deg",      # change in shoulder-to-shoulder line angle in the image (deg); NOT shoulder turn
     "head_stability_x_w",            # nose x std, normalized by width (if visible)
     "head_stability_y_h",            # nose y std, normalized by height (if visible)
 ]

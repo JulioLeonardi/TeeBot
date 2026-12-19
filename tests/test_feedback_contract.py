@@ -115,7 +115,8 @@ class TestFeedbackContract(unittest.TestCase):
         shoulder_final = next(c for c in contract.final_cues if c["id"] == "shoulder_turn")
         self.assertEqual(shoulder_final["phase"], "backswing")
         self.assertIn("backswing", shoulder_final["cue"].lower())
-        self.assertIn("backswing shoulder turn", shoulder_final["evidence_summary"])
+        self.assertIn("backswing shoulder-line rotation in image", shoulder_final["evidence_summary"])
+        self.assertIn("not a measured shoulder turn", shoulder_final["cue"])
         self.assertEqual(shoulder_final["priority"], "primary")
         self.assertEqual(shoulder_final["rank"], 1)
 

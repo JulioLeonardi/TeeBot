@@ -36,6 +36,7 @@ class FeedbackContract:
     overall: Dict[str, Any]
     cue_scores: List[Dict[str, Any]]
     final_cues: List[Dict[str, Any]]
+    metrics_v2: Optional[Dict[str, Any]] = None   # single-camera 2D measurements (src/analysis/metrics.py)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -100,7 +101,9 @@ def build_feedback_contract(
     }
     quality["overall_quality"] = _overall_quality_score(quality)
 
-    cue_scores: List[Dict[str, Any]] = derive_cue_scores(feats, phase_assessment=phase_assessment)
+    metrics_v2 = (seq.extra or {}).get("metrics_v2")
+    view = (metrics_v2 or {}).get("view")
+    cue_scores: List[Dict[str, Any]] = derive_cue_scores(feats, phase_assessment=phase_assessment, view=view)
     for hit in hits:
         cue_scores.append(
             {
@@ -146,6 +149,7 @@ def build_feedback_contract(
         overall=overall,
         cue_scores=cue_scores,
         final_cues=final_cues,
+        metrics_v2=metrics_v2,
     )
 
 
