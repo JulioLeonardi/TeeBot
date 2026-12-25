@@ -3,12 +3,15 @@ Swing event detection on a tracked SwingSeqV2 containing one swing.
 
 Events (each with frame, source frame index, time, confidence and evidence):
   address    start of the last still period before the swing
-  takeaway   clubhead (or hands) leaves the address position
-  backswing  hands rise above hip height (end of the takeaway phase)
-  top        club reaches its farthest rotation from address (hands-based fallback)
-  downswing  hands accelerate down: transition ends
+  takeaway   first movement of the clubhead (or hands) away from the address position
+  backswing  hands rise above waist height (end of the takeaway phase)
+  top        clubhead slowest as it turns, at or after the hands' highest point (hands-based fallback)
+  downswing  hands moving down at a set fraction of their peak downward speed: transition ends
   impact     after top, clubhead closest to its address position while near peak speed
-  finish     motion settles after impact
+  finish     first frame of the held finish pose (hands high, club and hands steady); else the last frame
+
+The definitions match the labelling sheet (scripts/event_label_sheet.html), and the thresholds
+were checked against hand labels with scripts/eval_events.py (docs/HANDOFF.md §0 step 3).
 
 Phases between events: Address, Takeaway, Backswing, Top, Transition, Downswing,
 Impact, Follow-through, Finish.
@@ -47,15 +50,19 @@ LEGACY_PHASE = {
 @dataclass
 class EventConfig:
     still_speed_bh_s: float = 0.35       # below this the club/hands count as still
+    still_max_frac_of_peak: float = 0.05 # ...or this fraction of the swing's own peak speed, if lower
     still_min_s: float = 0.2             # minimum still period for address / finish
-    takeaway_disp_bh: float = 0.03       # clubhead displacement that starts the takeaway
+    takeaway_disp_bh: float = 0.03       # clubhead displacement that confirms the takeaway...
+    takeaway_onset_bh: float = 0.01      # ...which starts where the displacement first exceeded this
     address_club_drop_bh: float = 0.2    # address: clubhead at least this far below the grip
     address_hands_above_hip_bh: float = 0.05  # pose-only address: hands no higher than this above hips
+    backswing_waist_frac: float = 0.4   # backswing: hands above this fraction of hips -> shoulders
+    anchor_half_span_s: float = 0.1     # downswing anchor: downward hand speed over +-this span
     max_backswing_s: float = 3.0         # search window before the downswing peak
+    club_top_before_hands: int = 2      # frames before the hands' top still searched for the club's top
     impact_speed_frac: float = 0.5       # impact must be at >= this fraction of peak head speed
     impact_after_peak_s: float = 0.15
-    transition_hand_speed_frac: float = 0.3
-    finish_speed_frac: float = 0.1
+    transition_down_speed_frac: float = 0.2   # downswing starts at this fraction of peak downward hand speed
     agreement_tau_s: float = 0.1         # floor of the club-vs-pose disagreement scale (s)
     agreement_frac: float = 0.1          # ... scale = max(floor, frac x takeaway-to-impact duration)
     single_source_conf: float = 0.7
@@ -70,6 +77,8 @@ class Signals:
     grip: Optional[np.ndarray]
     hands: Optional[np.ndarray]     # wrist midpoint
     hip_y: Optional[np.ndarray]
+    waist_y: Optional[np.ndarray]   # backswing_waist_frac of the way from hips up to shoulders
+    shoulder_y: Optional[np.ndarray]
     head_q: np.ndarray              # [N] 1 = measured, 0.5 = estimated, 0 = missing
     hands_q: np.ndarray
 
@@ -117,10 +126,12 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
 
     # Anchor: peak speed of the downswing. For the hands, only downward motion counts:
     # in the follow-through the hands move up, sometimes faster than in the downswing.
+    # Downward speed is measured over a short span, not frame to frame, so wrist
+    # jitter (common for the occluded lead wrist at the top) cannot outrun the real downswing.
     if main_sp is hands_sp:
-        down = np.gradient(sig.hands[:, 1], t) > 0
-        if np.isfinite(np.where(down, main_sp, np.nan)).any():
-            main_sp = np.where(down, main_sp, np.nan)
+        down_sp = span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s) / sig.bh
+        if np.isfinite(down_sp).any() and np.nanmax(down_sp) > 0:
+            main_sp = np.where(down_sp > 0, down_sp, np.nan)
     peak = int(np.nanargmax(main_sp))
     peak_speed = float(main_sp[peak])
     lo = int(np.searchsorted(t, t[peak] - cfg.max_backswing_s))
@@ -148,19 +159,34 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN address window -> NaN, handled below
         addr_pos = np.nanmedian(ref[addr_start:addr_end + 1], axis=0)
-    disp = np.linalg.norm(ref - addr_pos, axis=1) / sig.bh
-    takeaway = _first(np.flatnonzero((np.arange(n) > addr_end) & (np.arange(n) < end_search) & (disp > cfg.takeaway_disp_bh)))
+    # Takeaway: the club passing takeaway_disp_bh confirms the swing has started; the event
+    # is where that movement began (walk back to takeaway_onset_bh). In slow motion the
+    # first movement is below the still-speed threshold, so the still period itself can
+    # run into the takeaway: measure from its first frames and search from its start.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        early = ref[addr_start:int(np.searchsorted(t, t[addr_start] + cfg.still_min_s, side="right"))]
+        start_pos = np.nanmedian(early, axis=0) if len(early) else addr_pos
+    if not np.isfinite(start_pos).all():
+        start_pos = addr_pos
+    disp = np.linalg.norm(ref - start_pos, axis=1) / sig.bh
+    takeaway = _first(np.flatnonzero((np.arange(n) > addr_start) & (np.arange(n) < end_search) & (disp > cfg.takeaway_disp_bh)))
     if takeaway is None:
         takeaway = addr_end + 1
         notes.append("takeaway threshold never crossed")
+    else:
+        while takeaway - 1 > addr_start and np.nan_to_num(disp[takeaway - 1], nan=0.0) > cfg.takeaway_onset_bh:
+            takeaway -= 1
 
     # Club top: the clubhead nearly stops to reverse direction. Slowest clubhead
-    # frame between takeaway and the downswing peak, with the hands above the hips
-    # (excludes address). Image-plane shaft rotation is not used: in a
-    # down-the-line view it keeps increasing into the downswing.
+    # frame between the hands' top and the downswing peak, with the hands above the
+    # hips (excludes address). The club keeps going back after the hands stop, so it
+    # never turns before them; searching earlier picks up slow frames mid-backswing.
+    # Image-plane shaft rotation is not used: in a down-the-line view it keeps
+    # increasing into the downswing.
     top_club = None
     if sig.head is not None and head_sp is not None:
-        idx = np.arange(takeaway, peak)
+        idx = np.arange(max(takeaway, top_hands - cfg.club_top_before_hands) if top_hands is not None else takeaway, peak)
         if sig.hands is not None and sig.hip_y is not None:
             idx = idx[np.nan_to_num(sig.hands[idx, 1], nan=np.inf) < np.nan_to_num(sig.hip_y[idx], nan=-np.inf)]
         sp = head_sp[idx] if len(idx) else np.array([])
@@ -176,14 +202,15 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     ev["address"] = _event(addr_start, sig, cfg, q=_q_for(sig, club=sig.head is not None), found=addr_run is not None)
     ev["takeaway"] = _event(takeaway, sig, cfg, q=_q_for(sig, club=sig.head is not None))
 
-    # --- Backswing starts when hands rise above hip height ------------------
+    # --- Backswing starts when hands rise above waist height -----------------
+    # (hip keypoints are the hip joints, below where people see "hip height")
     backswing = None
-    if sig.hands is not None and sig.hip_y is not None:
-        above = (sig.hands[:, 1] < sig.hip_y)
+    if sig.hands is not None and sig.waist_y is not None:
+        above = (sig.hands[:, 1] < sig.waist_y)
         backswing = _first(np.flatnonzero(above & (np.arange(n) > takeaway) & (np.arange(n) <= top)))
     if backswing is None:
         backswing = takeaway
-        notes.append("hands never rose above hips before top; backswing = takeaway")
+        notes.append("hands never rose above the waist before top; backswing = takeaway")
     ev["backswing"] = _event(backswing, sig, cfg, q=sig.hands_q)
 
     # --- Impact ----------------------------------------------------------
@@ -214,7 +241,9 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     # playback do not change the confidence.
     tau = max(cfg.agreement_tau_s, cfg.agreement_frac * (t[prelim_impact] - t[takeaway]))
 
-    top, top_src = _fuse(top_club, top_hands, t, tau, notes, "top")
+    # The club's top is searched only after the hands' top, where a gap to the hands is
+    # expected (the club keeps setting after the hands stop), so the club is not overruled.
+    top, top_src = (top_club, "club") if top_club is not None else (top_hands, "hands" if top_hands is not None else None)
     if top is None:
         top = takeaway
     # At impact club and hands nearly coincide, so the tolerance is tighter: a
@@ -231,26 +260,31 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     ev["impact"]["evidence"] = {"club_frame": impact_club, "hands_frame": impact_hands, "peak_speed_frame": peak, "used": imp_src}
 
     # --- Transition end (downswing start) --------------------------------
+    # First frame after top where the hands move down at a set fraction of their peak
+    # downward speed (top to impact), measured over the anchor span to ignore jitter.
     downswing = None
-    if hands_sp is not None and impact > top + 1:
+    if sig.hands is not None and impact > top + 1:
+        down_sp = span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s)
         seg = np.arange(top + 1, impact)
-        hpk = np.nanmax(hands_sp[top:impact + 1]) if np.isfinite(hands_sp[top:impact + 1]).any() else np.nan
-        if np.isfinite(hpk):
-            moving_down = np.diff(sig.hands[:, 1], prepend=np.nan)[seg] > 0
-            fast = np.nan_to_num(hands_sp[seg]) >= cfg.transition_hand_speed_frac * hpk
-            downswing = _first(seg[moving_down & fast])
+        win = down_sp[top:impact + 1]
+        if np.isfinite(win).any() and np.nanmax(win) > 0:
+            downswing = _first(seg[np.nan_to_num(down_sp[seg]) >= cfg.transition_down_speed_frac * np.nanmax(win)])
     if downswing is None:
         downswing = min(top + 1, impact)
         notes.append("transition end not resolved; downswing starts right after top")
     ev["downswing"] = _event(downswing, sig, cfg, q=sig.hands_q)
 
-    # --- Finish ----------------------------------------------------------
+    # --- Finish: first frame of the held finish pose ------------------------
+    # Hands above the shoulders, club and hands still (as for address) for still_min_s.
+    # Footage often cuts away before the pose is held; then the last frame stands in.
     after = np.arange(n) > impact
-    fin_mask = after & _still_mask(head_sp, hands_sp, cfg, frac_of_peak=cfg.finish_speed_frac)
+    fin_mask = after & _still_mask(head_sp, hands_sp, cfg)
+    if sig.hands is not None and sig.shoulder_y is not None:
+        fin_mask &= np.nan_to_num(sig.hands[:, 1], nan=np.inf) < np.nan_to_num(sig.shoulder_y, nan=-np.inf)
     fin_run = _first_run(fin_mask, t, cfg.still_min_s)
     finish = fin_run[0] if fin_run is not None else n - 1
     if fin_run is None:
-        notes.append("no settled finish found; using last frame")
+        notes.append("no held finish found; using last frame")
     ev["finish"] = _event(finish, sig, cfg, q=_q_for(sig, club=sig.head is not None), found=fin_run is not None)
 
     order = ["address", "takeaway", "backswing", "top", "downswing", "impact", "finish"]
@@ -305,7 +339,7 @@ def phase_labels(result: Dict[str, object], n: int) -> List[str]:
 def _signals(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Signals:
     n = seq.n_frames()
     t = seq.t_ms.astype(np.float64) / 1000.0
-    head = grip = hands = hip_y = None
+    head = grip = hands = hip_y = waist_y = shoulder_y = None
     head_q = np.zeros(n)
     hands_q = np.zeros(n)
 
@@ -324,8 +358,12 @@ def _signals(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Signals:
         hands = np.nanmean(w, axis=1) if np.isfinite(w).any() else None
         hips = xy[:, [BodyKpt.L_HIP, BodyKpt.R_HIP], 1]
         hip_y = np.nanmean(hips, axis=1) if np.isfinite(hips).any() else None
+        sh = xy[:, [BodyKpt.L_SHOULDER, BodyKpt.R_SHOULDER], 1]
+        shoulder_y = np.nanmean(sh, axis=1) if np.isfinite(sh).any() else None
+        if hip_y is not None and shoulder_y is not None:
+            waist_y = hip_y + cfg.backswing_waist_frac * (shoulder_y - hip_y)
         hands_q = _quality(seq.body.state[:, [BodyKpt.L_WRIST, BodyKpt.R_WRIST]])
-    return Signals(t=t, bh=bh, head=head, grip=grip, hands=hands, hip_y=hip_y, head_q=head_q, hands_q=hands_q)
+    return Signals(t=t, bh=bh, head=head, grip=grip, hands=hands, hip_y=hip_y, waist_y=waist_y, shoulder_y=shoulder_y, head_q=head_q, hands_q=hands_q)
 
 
 def _quality(state: np.ndarray) -> np.ndarray:
@@ -345,12 +383,24 @@ def _speed(p: Optional[np.ndarray], t: np.ndarray) -> Optional[np.ndarray]:
     return np.linalg.norm(v, axis=1)
 
 
-def _still_mask(head_sp, hands_sp, cfg: EventConfig, frac_of_peak: Optional[float] = None) -> np.ndarray:
+def span_velocity(y: np.ndarray, t: np.ndarray, half_s: float) -> np.ndarray:
+    """dy/dt over [t - half_s, t + half_s] (nearest frames, clipped at the ends); NaN where unknown."""
+    n = len(t)
+    lo = np.clip(np.searchsorted(t, t - half_s), 0, n - 1)
+    hi = np.clip(np.searchsorted(t, t + half_s, side="right") - 1, 0, n - 1)
+    dt = t[hi] - t[lo]
+    with np.errstate(all="ignore"):
+        return np.where(dt > 0, (y[hi] - y[lo]) / dt, np.nan)
+
+
+def _still_mask(head_sp, hands_sp, cfg: EventConfig) -> np.ndarray:
+    """Frames where club and hands are below still_speed_bh_s, tightened to
+    still_max_frac_of_peak x their peak speed for slow swings (slow-motion footage)."""
     masks = []
     for sp in (head_sp, hands_sp):
         if sp is None:
             continue
-        thr = cfg.still_speed_bh_s if frac_of_peak is None else max(cfg.still_speed_bh_s, frac_of_peak * np.nanmax(sp))
+        thr = min(cfg.still_speed_bh_s, cfg.still_max_frac_of_peak * np.nanmax(sp))
         masks.append(np.nan_to_num(sp, nan=np.inf) <= thr)
     return np.logical_and.reduce(masks) if masks else np.zeros(0, bool)
 
@@ -368,12 +418,12 @@ def _other(used: Optional[str], club: Optional[int], hands: Optional[int]) -> Op
 
 
 def _fuse(club: Optional[int], hands: Optional[int], t: np.ndarray, tau: float, notes: List[str], name: str):
-    """Club estimate when it agrees with the hands (it is more precise); hands otherwise."""
+    """Club estimate when there is one (it is more precise); hands otherwise. A disagreement
+    beyond tau is noted (the agreement term of the confidence also drops)."""
     if club is not None and hands is not None:
-        if abs(t[club] - t[hands]) <= tau:
-            return club, "club"
-        notes.append(f"{name}: club estimate disagrees with hands; using hands")
-        return hands, "hands"
+        if abs(t[club] - t[hands]) > tau:
+            notes.append(f"{name}: club estimate disagrees with hands; using club")
+        return club, "club"
     if club is not None:
         return club, "club"
     if hands is not None:

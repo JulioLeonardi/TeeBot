@@ -58,6 +58,12 @@ def _yolo_factory(spec: ModelSpec) -> KeypointModel:
     return YoloKeypointModel(spec)
 
 
+def _mediapipe_factory(spec: ModelSpec) -> KeypointModel:
+    from src.models.mediapipe_pose import MediaPipePoseModel
+
+    return MediaPipePoseModel(spec)
+
+
 def _two_stage_factory(spec: ModelSpec) -> KeypointModel:
     from src.models.two_stage import TwoStageClubModel
 
@@ -65,4 +71,5 @@ def _two_stage_factory(spec: ModelSpec) -> KeypointModel:
 
 
 register_kind("yolo", _yolo_factory)
+register_kind("mediapipe", _mediapipe_factory)
 register_kind("club_two_stage", _two_stage_factory)

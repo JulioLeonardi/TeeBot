@@ -1,4 +1,3 @@
-import subprocess
 import uuid
 from datetime import date
 from pathlib import Path
@@ -17,17 +16,22 @@ MAX_BYTES   = 50 * 1024 * 1024  # 50 MB — stay under Modal's ~60 MB payload li
 
 # ── Images ────────────────────────────────────────────────────────────────────
 
-POSE_WEIGHTS = "/app/weights/yolo11m-pose.pt"
+# Pose: MediaPipe Pose Landmarker Full (Apache-2.0), fetched once at build time; runs on CPU.
+POSE_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+            "pose_landmarker_full/float16/latest/pose_landmarker_full.task")
+POSE_WEIGHTS = "/app/weights/pose_landmarker_full.task"
+# Club: two-stage model (box detector | heatmap keypointer) from the private Volume, never the image.
+CLUB_WEIGHTS = "/data/runs/club/v8n_neg/weights/best.pt|/data/runs/club/kpt_atto_v1/best.pt"
+
+data_vol = modal.Volume.from_name("teebot-data")
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install(["libgl1", "libglib2.0-0", "ffmpeg"])
+    .apt_install(["libgl1", "libglib2.0-0", "libegl1", "libgles2"])   # EGL/GLES: MediaPipe Tasks on Linux
     .pip_install_from_requirements("requirements.txt")
-    # Pose weights are not in the repo: let Ultralytics download them once, at build time.
-    .run_commands("mkdir -p /app/weights && cd /app/weights && python -c \"from ultralytics import YOLO; YOLO('yolo11m-pose.pt')\"")
+    .run_commands(f"mkdir -p /app/weights && python -c \"import urllib.request; urllib.request.urlretrieve('{POSE_URL}', '{POSE_WEIGHTS}')\"")
     .env({"PYTHONPATH": "/app"})
-    .add_local_dir("src",               remote_path="/app/src")
-    .add_local_dir("data/models",       remote_path="/app/data/models")
+    .add_local_dir("src", remote_path="/app/src")
 )
 
 web_image = (
@@ -41,113 +45,36 @@ web_image = (
 @app.function(
     image=gpu_image,
     gpu="T4",
+    cpu=4.0,
     timeout=600,
-    volumes={"/results": result_vol},
+    volumes={"/results": result_vol, "/data": data_vol},
 )
 def analyze_swing(job_id: str, video_bytes: bytes) -> None:
-    from src.pipelines.extract import extract_swingseq
-    from src.detect.swing_segments import SegmentConfig
-    from src.dataio.schema import read_swingseq_json
-    from src.pipelines.scoring_common import (
-        compute_bundle_with_overlay_prep,
-        compute_anomaly,
-        feedback_panel_lines,
-        focus_seq_for_feedback,
-        overlay_markers_for_hits,
-    )
-    from src.rules.engine import apply_rules
-    from src.feedback.contract import build_feedback_contract
-    from src.overlay.render import render_overlay_from_seq
+    """Session runner on the upload; the result JSON (keypoints, events, measurements, cues)
+    goes to /results/<job_id>.json and the browser draws the overlay on the user's own video."""
+    import json
+
+    from src.app.result import analyze_video
+    from src.models.base import ModelSpec
+    from src.session.config import SessionConfig
 
     job_dict[job_id] = {"status": "processing"}
 
     try:
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            video_path   = tmp / "input.mp4"
-            seq_json     = tmp / "swing_seq.json"
-            overlay_out  = f"/results/{job_id}.mp4"
-
+            video_path = tmp / "input.mp4"
             video_path.write_bytes(video_bytes)
 
-            extract_swingseq(
-                video_path=video_path,
-                out_seq_json=seq_json,
-                yolo_weights_path="/app/data/models/YOLO/best.pt",
-                pose_weights_path=POSE_WEIGHTS,
-                yolo_device="cuda:0",
-                pose_device="cuda:0",
-                pose_backend="yolo",
-                include_pose=True,
-                include_club=True,
-                do_postprocess=True,
-                do_phase_label=True,
-                segment=False,
-                segment_cfg=SegmentConfig(primary_signal="pose"),
-                segment_classifier_model=None,
-                segment_classifier_meta=None,
-                segment_classifier_threshold=0.5,
+            cfg = SessionConfig(
+                pose=ModelSpec("mediapipe", POSE_WEIGHTS, "mediapipe33", conf=0.5),
+                club=ModelSpec("club_two_stage", CLUB_WEIGHTS, "roboflow_v9", device="cuda:0"),
             )
+            result = analyze_video(str(video_path), str(tmp / "session"), cfg)
 
-            seq, _ = focus_seq_for_feedback(
-                read_swingseq_json(seq_json, strict=True), enabled=True
-            )
-
-            bundle = compute_bundle_with_overlay_prep(seq)
-            feats, indices = bundle.feats, bundle.indices
-
-            anomaly_score, z_expl = compute_anomaly(
-                feats,
-                model_path="/app/data/models/isoforest_pipeline.joblib",
-                meta_path="/app/data/models/isoforest_meta.json",
-            )
-
-            hits     = apply_rules([], feats, "any")
-            contract = build_feedback_contract(
-                seq=seq, feats=feats, hits=hits,
-                anomaly_score=anomaly_score, z_expl=z_expl,
-                swing_id=job_id,
-            )
-
-            extra = dict(seq.extra or {})
-            extra["overlay_phase_windows"] = dict(
-                contract.phase_assessment.get("windows") or {}
-            )
-            seq.extra = extra
-
-            raw_out = f"/results/{job_id}_raw.mp4"
-            render_overlay_from_seq(
-                seq,
-                indices=indices,
-                overlay_markers=overlay_markers_for_hits(hits),
-                out_path=raw_out,
-                video_path=str(video_path),
-                feedback_lines=feedback_panel_lines(contract),
-            )
-
-            # Transcode mp4v → H.264 so browsers can play it
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", raw_out,
-                 "-vcodec", "libx264", "-preset", "fast", "-crf", "23",
-                 "-movflags", "+faststart", overlay_out],
-                check=True, capture_output=True,
-            )
-            Path(raw_out).unlink()
-
-            result_vol.commit()
-
-            cues = [
-                {
-                    "id":               c["id"],
-                    "cue":              c["cue"],
-                    "severity":         c["severity"],
-                    "priority":         c.get("priority", "secondary"),
-                    "phase":            c.get("phase"),
-                    "evidence_summary": c.get("evidence_summary"),
-                }
-                for c in contract.final_cues
-            ]
-            job_dict[job_id] = {"status": "done", "cues": cues}
+        Path(f"/results/{job_id}.json").write_text(json.dumps(result, allow_nan=False))
+        result_vol.commit()
+        job_dict[job_id] = {"status": "done", "swings": len(result["swings"])}
 
     except Exception as exc:
         job_dict[job_id] = {"status": "error", "error": str(exc)}
@@ -206,17 +133,17 @@ def web():
             raise HTTPException(404, detail="Job not found.")
         return job
 
-    @api.get("/result/{job_id}/video")
-    async def get_video(job_id: str):
+    @api.get("/result/{job_id}")
+    async def get_result(job_id: str):
         job = job_dict.get(job_id)
         if not job or job.get("status") != "done":
             raise HTTPException(404, detail="Result not ready.")
 
         result_vol.reload()
-        video_path = Path(f"/results/{job_id}.mp4")
-        if not video_path.exists():
-            raise HTTPException(404, detail="Overlay video not found.")
+        path = Path(f"/results/{job_id}.json")
+        if not path.exists():
+            raise HTTPException(404, detail="Result not found.")
 
-        return FileResponse(str(video_path), media_type="video/mp4")
+        return FileResponse(str(path), media_type="application/json")
 
     return api

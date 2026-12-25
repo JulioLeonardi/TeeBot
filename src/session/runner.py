@@ -20,7 +20,11 @@ peak memory per stage go to `session.json["perf"]`.
 
 CLI:
   python -m src.session.runner --video V.mp4 --out OUT_DIR \
-      --pose_weights yolo11m-pose.pt --club_weights data/models/YOLO/best.pt [--config cfg.yaml]
+      --pose_weights data/models/mediapipe/pose_landmarker_full.task \
+      --club_weights data/models/YOLO/best.pt [--config cfg.yaml]
+
+A `.task` pose file is MediaPipe Pose Landmarker (the default pose model, HANDOFF §0 step 4);
+anything else is a COCO-17 YOLO pose model.
 """
 
 from __future__ import annotations
@@ -99,7 +103,7 @@ def _stage_a(video: str, out: Path, cfg: SessionConfig, manifest: Dict[str, Any]
     done = int(manifest["progress"]["frames_done"])
     t0 = time.perf_counter()
     stats = {"frames_decoded": 0, "frames_inferred": 0, "frames_dedup": 0, "frames_skipped_resume": done,
-             "decode_s": 0.0, "infer_s": 0.0}
+             "decode_s": 0.0, "infer_s": 0.0, "model_resets_at": []}
 
     chunk = _ChunkBuffer(models)
     batch: List[tuple] = []           # (index, t_ms, image or None if duplicate)
@@ -137,12 +141,20 @@ def _stage_a(video: str, out: Path, cfg: SessionConfig, manifest: Dict[str, Any]
             if f is None:
                 break
             stats["frames_decoded"] += 1
-            thumb = _thumb(f.image) if cfg.dedupe else None
-            is_dup = (cfg.dedupe and prev_thumb is not None
-                      and int(np.abs(thumb - prev_thumb).max()) <= cfg.dedupe_max_diff)
+            thumb = _thumb(f.image) if (cfg.dedupe or cfg.cut_reset_mean_diff) else None
+            diff = None if prev_thumb is None else np.abs(thumb - prev_thumb)
+            is_dup = cfg.dedupe and diff is not None and int(diff.max()) <= cfg.dedupe_max_diff
+            is_cut = bool(cfg.cut_reset_mean_diff) and diff is not None and float(diff.mean()) > cfg.cut_reset_mean_diff
             prev_thumb = thumb
             if f.index < done:
                 continue                                  # already on disk (resume)
+            if is_cut:
+                if batch:
+                    flush_batch()                         # frames before the cut use the old state
+                for m in models.values():
+                    if hasattr(m, "reset"):
+                        m.reset()
+                stats["model_resets_at"].append(f.index)
             if is_dup and (batch or last_result is not None):
                 stats["frames_dedup"] += 1
                 batch.append((f.index, f.t_ms, None))
@@ -487,7 +499,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", required=True, help="Session output directory")
     ap.add_argument("--config", help="YAML overrides (see src/session/config.py)")
-    ap.add_argument("--pose_weights", help="Pose model weights (COCO-17 YOLO pose)")
+    ap.add_argument("--pose_weights", help="Pose model: a MediaPipe .task file, or COCO-17 YOLO pose weights")
     ap.add_argument("--club_weights", help="Club keypoint model weights (Roboflow v9 schema)")
     ap.add_argument("--device", help="Device for both models, e.g. cpu, cuda:0, auto")
     ap.add_argument("--handedness", choices=["right", "left"])
@@ -499,7 +511,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     for key, weights, schema in (("pose", args.pose_weights, "coco17"), ("club", args.club_weights, "roboflow_v9")):
         spec = getattr(cfg, key)
         if weights:
-            spec = dataclasses.replace(spec, weights=weights) if spec else ModelSpec("yolo", weights, schema)
+            if spec:
+                spec = dataclasses.replace(spec, weights=weights)
+            elif key == "pose" and weights.endswith(".task"):
+                spec = ModelSpec("mediapipe", weights, "mediapipe33", conf=0.5)
+            else:
+                spec = ModelSpec("yolo", weights, schema)
         if spec is not None and args.device:
             spec = dataclasses.replace(spec, device=args.device)
         setattr(cfg, key, spec)

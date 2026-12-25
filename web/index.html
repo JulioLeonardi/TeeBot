@@ -210,12 +210,55 @@
       justify-content: center;
     }
 
+    .video-wrap { position: relative; width: 100%; }
+
     #overlay-video {
       width: 100%;
       max-height: 70vh;
       display: block;
       background: #000;
     }
+
+    #overlay-canvas {
+      position: absolute;
+      left: 0; top: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+    }
+
+    .video-col { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+
+    .chip-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+    .chip {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.3rem 0.7rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .chip:hover, .chip.active { border-color: var(--g2); color: var(--g1); }
+
+    .notice { font-size: 0.85rem; color: var(--sev-med); }
+
+    .metric {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.7rem 0.9rem;
+    }
+
+    .metric-head { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.88rem; }
+    .metric-value { font-weight: 700; color: var(--g3); white-space: nowrap; }
+    .metric-desc, .metric-caveat { font-size: 0.76rem; color: #4a7a4a; margin-top: 0.3rem; line-height: 1.4; }
+    .metric.low { opacity: 0.6; }
+
+    details { font-size: 0.8rem; color: var(--muted); }
+    details li { margin: 0.3rem 0 0 1rem; color: #4a7a4a; }
 
     /* Cues panel */
     .cues-panel {
@@ -309,7 +352,7 @@
 <main>
   <div class="hero">
     <h1>AI Golf Swing Analysis</h1>
-    <p>Upload a single-swing video and get instant pose feedback</p>
+    <p>Upload a swing video: it plays from your device, and only the analysis comes back from the server</p>
   </div>
 
   <!-- Upload -->
@@ -323,7 +366,7 @@
       <p class="drop-title">Drop your swing video here</p>
       <p class="drop-sub">or click to browse your files</p>
       <button class="btn" onclick="document.getElementById('file-input').click()">Choose File</button>
-      <p class="hint">MP4 &middot; MOV &middot; Single swing &middot; Up to 50 MB</p>
+      <p class="hint">MP4 &middot; MOV &middot; Down-the-line view works best &middot; Up to 50 MB</p>
     </div>
     <input type="file" id="file-input" accept="video/*" hidden />
     <div id="error-banner"></div>
@@ -338,12 +381,23 @@
   <!-- Results -->
   <section id="results-section">
     <div class="results-grid">
-      <div class="video-panel">
-        <video id="overlay-video" controls playsinline></video>
+      <div class="video-col">
+        <div id="swing-tabs" class="chip-row"></div>
+        <div class="video-panel">
+          <div class="video-wrap">
+            <video id="overlay-video" controls playsinline muted></video>
+            <canvas id="overlay-canvas"></canvas>
+          </div>
+        </div>
+        <div id="event-chips" class="chip-row"></div>
+        <p id="video-notice" class="notice"></p>
       </div>
       <div class="cues-panel">
         <h2>Swing Feedback</h2>
         <div id="cue-cards"></div>
+        <h2>Measurements</h2>
+        <div id="metric-cards"></div>
+        <details id="not-measured"><summary>Not measured from one camera</summary><ul></ul></details>
       </div>
     </div>
     <button class="btn btn-ghost" onclick="resetUI()">Analyze Another Swing</button>
@@ -351,17 +405,40 @@
 </main>
 
 <script>
-  const dropZone   = document.getElementById('drop-zone');
-  const fileInput  = document.getElementById('file-input');
-  const uploadSec  = document.getElementById('upload-section');
-  const loadingSec = document.getElementById('loading-section');
-  const resultsSec = document.getElementById('results-section');
-  const statusText = document.getElementById('status-text');
+  const dropZone    = document.getElementById('drop-zone');
+  const fileInput   = document.getElementById('file-input');
+  const uploadSec   = document.getElementById('upload-section');
+  const loadingSec  = document.getElementById('loading-section');
+  const resultsSec  = document.getElementById('results-section');
+  const statusText  = document.getElementById('status-text');
   const errorBanner = document.getElementById('error-banner');
-  const cueCards   = document.getElementById('cue-cards');
-  const overlayVid = document.getElementById('overlay-video');
+  const cueCards    = document.getElementById('cue-cards');
+  const metricCards = document.getElementById('metric-cards');
+  const notMeasured = document.getElementById('not-measured');
+  const swingTabs   = document.getElementById('swing-tabs');
+  const eventChips  = document.getElementById('event-chips');
+  const videoNotice = document.getElementById('video-notice');
+  const video       = document.getElementById('overlay-video');
+  const canvas      = document.getElementById('overlay-canvas');
+  const ctx         = canvas.getContext('2d');
+
+  const EVENT_ORDER = ['address', 'takeaway', 'backswing', 'top', 'downswing', 'impact', 'finish'];
+  const BODY_EDGES = [
+    ['L_SHOULDER', 'R_SHOULDER'], ['L_HIP', 'R_HIP'], ['L_SHOULDER', 'L_HIP'], ['R_SHOULDER', 'R_HIP'],
+    ['L_SHOULDER', 'L_ELBOW'], ['L_ELBOW', 'L_WRIST'], ['R_SHOULDER', 'R_ELBOW'], ['R_ELBOW', 'R_WRIST'],
+    ['L_HIP', 'L_KNEE'], ['L_KNEE', 'L_ANKLE'], ['R_HIP', 'R_KNEE'], ['R_KNEE', 'R_ANKLE'],
+    ['L_ANKLE', 'L_HEEL'], ['L_HEEL', 'L_TOE'], ['L_ANKLE', 'L_TOE'],
+    ['R_ANKLE', 'R_HEEL'], ['R_HEEL', 'R_TOE'], ['R_ANKLE', 'R_TOE'],
+    ['NOSE', 'L_EAR'], ['NOSE', 'R_EAR'],
+  ];
+  const CLUB_EDGES = [['GRIP_END', 'HEAD_HEEL'], ['HEAD_HEEL', 'HEAD_TOE']];
+  const UNITS = { ms: 'ms', ratio: '', deg: '°', bh: 'body heights', 'bh/s': 'body heights/s' };
 
   let pollTimer = null;
+  let currentFile = null;
+  let result = null;
+  let swing = null;
+  let overlayOk = true;
 
   // Drag & drop
   dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
@@ -393,8 +470,12 @@
 
   function resetUI() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    overlayVid.src = '';
-    cueCards.innerHTML = '';
+    if (video.src) URL.revokeObjectURL(video.src);
+    video.removeAttribute('src');
+    video.load();
+    result = swing = null;
+    [cueCards, metricCards, swingTabs, eventChips].forEach(el => el.innerHTML = '');
+    videoNotice.textContent = '';
     errorBanner.style.display = 'none';
     fileInput.value = '';
     showSection('upload');
@@ -407,6 +488,7 @@
       showError('File exceeds 50 MB. Please trim the video and try again.');
       return;
     }
+    currentFile = file;
 
     showSection('loading');
     statusText.textContent = 'Uploading video…';
@@ -439,47 +521,243 @@
 
     if (job.status === 'done') {
       clearInterval(pollTimer); pollTimer = null;
-      renderResults(jobId, job.cues || []);
+      try {
+        const res = await fetch(`/result/${jobId}`);
+        if (!res.ok) throw new Error();
+        renderResults(await res.json());
+      } catch {
+        showError('Could not load the analysis. Please try again.');
+      }
     } else if (job.status === 'error') {
       clearInterval(pollTimer); pollTimer = null;
       showError('Analysis failed: ' + (job.error || 'unknown error'));
     } else if (job.status === 'processing') {
-      statusText.textContent = 'Running pose analysis…';
+      statusText.textContent = 'Tracking body and club…';
     }
   }
 
-  function renderResults(jobId, cues) {
-    cueCards.innerHTML = '';
+  // ── Results ──────────────────────────────────────────────────────────────
 
-    if (cues.length === 0) {
-      cueCards.innerHTML = '<p class="no-cues">No specific cues flagged — swing looks clean!</p>';
-    } else {
-      const sorted = [...cues].sort((a, b) => (a.priority === 'primary' ? -1 : 1));
-      sorted.forEach(cue => {
-        const card = document.createElement('div');
-        card.className = 'cue-card' + (cue.priority === 'primary' ? ' primary' : '');
-
-        const sevClass = { high: 'badge-high', med: 'badge-med', low: 'badge-low' }[cue.severity] || 'badge-low';
-
-        let meta = '';
-        if (cue.phase) meta += `Phase: ${cue.phase}`;
-        if (cue.evidence_summary) meta += (meta ? ' &middot; ' : '') + cue.evidence_summary;
-
-        card.innerHTML = `
-          <div class="cue-header">
-            ${cue.priority === 'primary' ? '<span class="badge badge-primary">Primary Focus</span>' : ''}
-            <span class="badge ${sevClass}">${cue.severity}</span>
-          </div>
-          <p class="cue-text">${cue.cue}</p>
-          ${meta ? `<p class="cue-meta">${meta}</p>` : ''}
-        `;
-        cueCards.appendChild(card);
-      });
+  function renderResults(r) {
+    result = r;
+    result.bodyIdx = Object.fromEntries(r.names.body.map((n, i) => [n, i]));
+    result.clubIdx = Object.fromEntries(r.names.club.map((n, i) => [n, i]));
+    swingTabs.innerHTML = '';
+    if (r.swings.length > 1) {
+      r.swings.forEach((s, i) => swingTabs.appendChild(chip(`Swing ${i + 1}`, () => selectSwing(i))));
     }
-
-    overlayVid.src = `/result/${jobId}/video`;
-    overlayVid.load();
+    videoNotice.textContent = '';
+    overlayOk = true;
+    video.src = URL.createObjectURL(currentFile);
     showSection('results');
+    if (r.swings.length) {
+      selectSwing(0);
+    } else {
+      swing = null;
+      eventChips.innerHTML = metricCards.innerHTML = '';
+      notMeasured.style.display = 'none';
+      cueCards.innerHTML = '<p class="no-cues">No full swing found. Try a clip that shows the whole golfer from address to finish.</p>';
+    }
+  }
+
+  function chip(label, onClick) {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function selectSwing(i) {
+    swing = result.swings[i];
+    [...swingTabs.children].forEach((c, k) => c.classList.toggle('active', k === i));
+
+    eventChips.innerHTML = '';
+    EVENT_ORDER.filter(e => swing.events[e]).forEach(e => {
+      eventChips.appendChild(chip(e[0].toUpperCase() + e.slice(1), () => seekFrame(swing.events[e].frame_idx)));
+    });
+
+    renderCues(swing.cues);
+    renderMetrics(swing.metrics);
+    const ul = notMeasured.querySelector('ul');
+    ul.innerHTML = '';
+    Object.entries(swing.not_measured).forEach(([name, why]) => {
+      const li = document.createElement('li');
+      li.textContent = `${pretty(name)}: ${why}`;
+      ul.appendChild(li);
+    });
+    notMeasured.style.display = ul.children.length ? 'block' : 'none';
+    seekFrame(swing.events.address ? swing.events.address.frame_idx : swing.frames[0]);
+  }
+
+  function renderCues(cues) {
+    cueCards.innerHTML = '';
+    if (!cues.length) {
+      cueCards.innerHTML = '<p class="no-cues">No cues flagged for this swing. The measurements are below.</p>';
+      return;
+    }
+    cues.forEach(cue => {
+      const card = document.createElement('div');
+      card.className = 'cue-card' + (cue.priority === 'primary' ? ' primary' : '');
+      const head = document.createElement('div');
+      head.className = 'cue-header';
+      if (cue.priority === 'primary') head.appendChild(badge('Primary Focus', 'badge-primary'));
+      head.appendChild(badge(cue.severity, { high: 'badge-high', med: 'badge-med', low: 'badge-low' }[cue.severity] || 'badge-low'));
+      card.appendChild(head);
+      card.appendChild(text('p', 'cue-text', cue.cue));
+      const meta = [cue.phase && `Phase: ${cue.phase}`, cue.evidence_summary].filter(Boolean).join(' · ');
+      if (meta) card.appendChild(text('p', 'cue-meta', meta));
+      cueCards.appendChild(card);
+    });
+  }
+
+  function renderMetrics(metrics) {
+    metricCards.innerHTML = '';
+    metrics.forEach(m => {
+      const card = document.createElement('div');
+      card.className = 'metric' + (m.reliability < 0.3 ? ' low' : '');
+      const head = document.createElement('div');
+      head.className = 'metric-head';
+      head.appendChild(text('span', '', pretty(m.name)));
+      head.appendChild(text('span', 'metric-value', formatValue(m)));
+      card.appendChild(head);
+      card.appendChild(text('p', 'metric-desc', m.description));
+      card.appendChild(text('p', 'metric-caveat',
+        `Reliability ${Math.round(m.reliability * 100)}%${m.reliability < 0.3 ? ' (low)' : ''}. ${m.caveat}`));
+      metricCards.appendChild(card);
+    });
+  }
+
+  function formatValue(m) {
+    const digits = m.unit === 'ms' ? 0 : m.unit === 'deg' ? 1 : 2;
+    const unit = UNITS[m.unit] ?? m.unit;
+    return m.value.toFixed(digits) + (unit === '°' ? '°' : unit ? ' ' + unit : '');
+  }
+
+  function pretty(name) {
+    const s = name.replace(/_(ms|deg|bh_s|bh)$/, '').replace(/_/g, ' ');
+    return s[0].toUpperCase() + s.slice(1);
+  }
+
+  function badge(label, cls) { return text('span', 'badge ' + cls, label); }
+
+  function text(tag, cls, value) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.textContent = value;
+    return el;
+  }
+
+  // ── Overlay ──────────────────────────────────────────────────────────────
+
+  function seekFrame(i) {
+    if (!result) return;
+    video.pause();
+    // Aim at the middle of the frame so the browser shows that frame, not its neighbour.
+    const t = result.frames.t_ms;
+    const half = i + 1 < t.length ? (t[i + 1] - t[i]) / 2 : 1000 / result.video.fps / 2;
+    const target = (t[i] + half) / 1000;
+    if (video.readyState >= 1) video.currentTime = target;
+    else video.addEventListener('loadedmetadata', () => { video.currentTime = target; }, { once: true });
+  }
+
+  function frameAt(seconds) {
+    const t = result.frames.t_ms, ms = seconds * 1000;
+    let lo = 0, hi = t.length - 1;
+    while (lo < hi) {                       // last frame whose timestamp is <= ms
+      const mid = (lo + hi + 1) >> 1;
+      if (t[mid] <= ms + 0.5) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  function draw(mediaTime) {
+    const dpr = window.devicePixelRatio || 1;
+    const cw = video.clientWidth, ch = video.clientHeight;
+    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+      canvas.width = Math.round(cw * dpr);
+      canvas.height = Math.round(ch * dpr);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!result || !overlayOk || !video.videoWidth) return;
+
+    // The video is letterboxed inside the element (object-fit: contain).
+    const vw = result.video.w, vh = result.video.h;
+    const scale = Math.min(cw / vw, ch / vh);
+    const ox = (cw - vw * scale) / 2, oy = (ch - vh * scale) / 2;
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+    const px = 1 / scale;                   // one screen pixel, in video pixels
+
+    const i = frameAt(mediaTime);
+    const f = result.frames;
+    if (f.body) drawLines(f.body[i], f.body_state[i], result.bodyIdx, BODY_EDGES, '#69f0ae', 3 * px);
+    if (f.club) drawLines(f.club[i], f.club_state[i], result.clubIdx, CLUB_EDGES, '#ffd54f', 3 * px);
+
+    const label = swing && currentEvent(i);
+    if (label) {
+      ctx.font = `700 ${18 * px}px -apple-system, "Segoe UI", sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      const w = ctx.measureText(label).width;
+      ctx.fillRect(10 * px, 10 * px, w + 16 * px, 28 * px);
+      ctx.fillStyle = '#e8f5e9';
+      ctx.fillText(label, 18 * px, 30 * px);
+    }
+  }
+
+  function drawLines(pts, state, idx, edges, color, width) {
+    ctx.lineCap = 'round';
+    edges.forEach(([a, b]) => {
+      const ia = idx[a], ib = idx[b];
+      const xa = pts[2 * ia], ya = pts[2 * ia + 1], xb = pts[2 * ib], yb = pts[2 * ib + 1];
+      if (xa == null || xb == null) return;
+      const estimated = state[ia] !== '2' || state[ib] !== '2';
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = estimated ? 0.45 : 0.95;
+      ctx.setLineDash(estimated ? [4 * width, 3 * width] : []);
+      ctx.lineWidth = width;
+      ctx.beginPath(); ctx.moveTo(xa, ya); ctx.lineTo(xb, yb); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  function currentEvent(i) {
+    if (i < swing.frames[0] || i > swing.frames[1]) return null;
+    let label = null;
+    EVENT_ORDER.forEach(e => {
+      const ev = swing.events[e];
+      if (ev && ev.frame_idx <= i) label = e[0].toUpperCase() + e.slice(1);
+    });
+    return label;
+  }
+
+  video.addEventListener('loadedmetadata', () => {
+    // The server decoded the video with the same orientation the browser shows, or the overlay would be wrong.
+    const a = video.videoWidth / video.videoHeight, b = result.video.w / result.video.h;
+    overlayOk = Math.abs(a - b) / b < 0.02;
+    if (!overlayOk) videoNotice.textContent = 'The overlay is hidden: this video\'s orientation differs from what the server analysed.';
+    startFrameLoop();
+    draw(video.currentTime);
+  });
+  video.addEventListener('error', () => {
+    if (result) videoNotice.textContent = 'Your browser can\'t play this video format, but the analysis below is still valid.';
+  });
+  video.addEventListener('seeked', () => draw(video.currentTime));
+  window.addEventListener('resize', () => draw(video.currentTime));
+
+  // Redraw on every presented frame. Callbacks are one-shot, and a new source can drop the
+  // pending one, so the loop restarts with each video.
+  let frameHandle = null;
+  function startFrameLoop() {
+    if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return;
+    if (frameHandle !== null) video.cancelVideoFrameCallback(frameHandle);
+    const onFrame = (_, meta) => { draw(meta.mediaTime); frameHandle = video.requestVideoFrameCallback(onFrame); };
+    frameHandle = video.requestVideoFrameCallback(onFrame);
+  }
+  if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) {
+    const loop = () => { draw(video.currentTime); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
   }
 
   showSection('upload');

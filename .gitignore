@@ -223,4 +223,5 @@ CADDIE.pdf
 data/annotated_frames/
 data/negative_videos/
 data/models/club_runs/
+data/models/mediapipe/
 /*.pt

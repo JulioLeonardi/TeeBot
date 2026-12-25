@@ -3,10 +3,13 @@
 # Every key is optional; omitted keys keep the defaults in src/session/config.py.
 # Unknown keys are rejected, so typos fail loudly.
 
-pose:
-  weights: yolo11m-pose.pt          # COCO-17 YOLO pose model
-  device: auto                      # auto | cpu | cuda:0
-  conf: 0.2
+pose:                               # MediaPipe Pose Landmarker Full (Apache-2.0), CPU only. Download:
+  # https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
+  kind: mediapipe
+  weights: data/models/mediapipe/pose_landmarker_full.task
+  schema: mediapipe33
+  conf: 0.5                         # detection, presence and tracking thresholds
+  # For a COCO-17 YOLO pose model instead: {weights: yolo11m-pose.pt, device: auto, conf: 0.2}
 club:
   weights: data/models/YOLO/best.pt # Roboflow "Golf Club Keypoints" v9 schema (grip, heel, toe)
   device: auto

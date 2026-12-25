@@ -16,11 +16,12 @@ import numpy as np
 
 from src.dataio.keypoints import BodyKpt
 from src.dataio.seq_v2 import SwingSeqV2
+from src.events.swing_events import span_velocity
 from src.session.config import SegmentationConfig
 from src.tracking.tracker import body_height_px
 
 
-def downward_hand_speed(seq: SwingSeqV2) -> np.ndarray:
+def downward_hand_speed(seq: SwingSeqV2, half_span_s: float) -> np.ndarray:
     """Per-frame downward hand speed (body heights / s); 0 when moving up; NaN when unknown. Never crosses a cut."""
     n = seq.n_frames()
     out = np.full(n, np.nan)
@@ -33,15 +34,16 @@ def downward_hand_speed(seq: SwingSeqV2) -> np.ndarray:
     for a, b in _segments(seq):
         if b - a < 3:
             continue
-        v = np.gradient(hands[a:b], t[a:b], axis=0)
-        sp = np.linalg.norm(v, axis=1) / bh
-        out[a:b] = np.where(v[:, 1] > 0, sp, 0.0)
+        # Downward speed over +-half_span_s, not frame to frame, so wrist jitter near the top
+        # does not look like a downswing (same measure as the event detector's anchor).
+        vy = span_velocity(hands[a:b, 1], t[a:b], half_span_s) / bh
+        out[a:b] = np.where(vy > 0, vy, 0.0)
     return out
 
 
 def find_swings(seq: SwingSeqV2, cfg: SegmentationConfig) -> List[Tuple[int, int]]:
     """Inclusive (start, end) frame windows, one per candidate swing, in time order."""
-    sp = downward_hand_speed(seq)
+    sp = downward_hand_speed(seq, cfg.hand_speed_half_span_s)
     finite = sp[np.isfinite(sp) & (sp > 0)]
     if finite.size == 0:
         return []

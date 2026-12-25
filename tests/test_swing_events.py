@@ -4,7 +4,8 @@ import numpy as np
 
 from src.events.swing_events import LEGACY_PHASE, PHASES, detect_events, phase_labels
 from src.tracking.tracker import track
-from tests.synthetic_swing import SwingTiming, make_swing, to_seq
+from src.dataio.keypoints import BodyKpt
+from tests.synthetic_swing import BH, SwingTiming, make_swing, to_seq
 
 TEMPOS = {
     "normal": SwingTiming(),
@@ -57,6 +58,17 @@ class TestEventsSynthetic(unittest.TestCase):
         self.assertEqual(r["n_segments"], 2)
         self.assertEqual(r["segment"][0], n)
         self.assertLessEqual(abs(r["events"]["impact"]["frame"] - (n + b["i_impact"])), 1)
+
+    def test_lead_wrist_jitter_at_top_does_not_move_impact(self):
+        # Real footage: the occluded lead wrist jumps back and forth near the top, so its
+        # frame-to-frame speed beats the real downswing (Swing5, swing 2).
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                sw = make_swing(fps=30.0, tm=TEMPOS["slow"], noise_px=1.0)
+                span = np.arange(sw["i_top"] - 8, sw["i_top_end"] + 1)
+                sw["body"][span, BodyKpt.L_WRIST] += np.random.default_rng(seed).normal(0, 0.15 * BH, (len(span), 2))
+                r = detect_events(to_seq(sw))
+                self.assertLessEqual(abs(r["events"]["impact"]["frame"] - sw["i_impact"]), 1)
 
     def test_no_signal(self):
         sw = make_swing()

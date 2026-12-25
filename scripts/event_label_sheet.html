@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Swing event labels</title>
+<style>
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #16191d; color: #e8eaed; display: flex; height: 100vh; }
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+  #view { flex: 1; min-height: 0; overflow: hidden; }
+  #img { width: 100%; height: 100%; object-fit: contain; }
+  #seek { width: 100%; }
+  aside { width: 400px; overflow-y: auto; padding: 12px; background: #20242a; }
+  button, select { font: inherit; color: inherit; background: #333a43; border: 1px solid #505a66; border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .swing { border: 1px solid #3d4650; border-radius: 7px; padding: 8px; margin-bottom: 10px; }
+  .swing.active { border-color: #6db3ff; }
+  .ev { display: grid; grid-template-columns: 1fr 62px auto auto; gap: 5px; align-items: center; margin: 4px 0; }
+  .ev small { grid-column: 1 / -1; color: #aab2bc; }
+  .warn { color: #ffb86b; }
+  kbd { background: #333a43; border-radius: 3px; padding: 0 5px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row" style="margin:0">
+    <select id="video" aria-label="Video"></select>
+    <span id="pos"></span>
+    <button id="play">Play</button>
+    <span><kbd>←</kbd> <kbd>→</kbd> one frame, with <kbd>Shift</kbd> 10, <kbd>Space</kbd> play, wheel zoom</span>
+  </div>
+  <div id="view"><img id="img" alt="Current frame"></div>
+  <input type="range" id="seek" min="0" value="0" aria-label="Frame">
+</main>
+<aside>
+  <div class="row">
+    <button id="add">Add swing</button>
+    <label><input type="checkbox" id="done"> All swings in this clip are labelled</label>
+  </div>
+  <div id="msg" class="warn" role="status"></div>
+  <div id="swings"></div>
+  <hr>
+  <div class="row">
+    <button id="save">Download labels</button>
+    <label>Load labels <input type="file" id="load" accept=".json"></label>
+  </div>
+  <p>Work is kept in this browser as you go. When finished, download and save the file as
+    <code>data/annotated_frames/event_labels.json</code>.</p>
+  <p>Go to a frame, then press <kbd>1</kbd>–<kbd>7</kbd> to set that event on the highlighted swing.
+    Use "Can't tell" when an event is hidden or outside the clip. Don't guess.</p>
+</aside>
+<script>
+const DATA = /*DATA*/null;
+// Same meanings as src/events/swing_events.py
+const HELP = {
+  address: "First frame of the last still period before the swing, club down behind the ball.",
+  takeaway: "First frame where the clubhead has clearly started moving away from the ball.",
+  backswing: "First frame where the hands are above hip height on the way up.",
+  top: "Club changes direction: the frame where it is slowest between going back and coming down.",
+  downswing: "Hands are clearly accelerating down (the change of direction is over).",
+  impact: "Clubhead closest to the ball. If it falls between two frames, pick the nearer one.",
+  finish: "First frame of the held finish pose: follow-through complete, hands high, facing the target. Some sway is fine; it need not be completely still.",
+};
+const KEY = "teebot.event_labels.v1";
+const $ = id => document.getElementById(id);
+const names = Object.keys(DATA.videos);
+const frames = {};   // video -> indices of distinct frames
+for (const v of names) {
+  const rep = new Set(DATA.videos[v].repeats);
+  frames[v] = DATA.videos[v].t_ms.map((_, i) => i).filter(i => !rep.has(i));
+}
+const blank = () => Object.fromEntries(names.map(v => [v, {done: false, swings: []}]));
+let labels = blank(), video = names[0], at = 0, active = 0, timer = null, zoom = 1;
+
+function adopt(saved) {            // keep only videos on this sheet
+  labels = blank();
+  for (const v of names) if (saved[v]) labels[v] = {done: saved[v].done, swings: saved[v].swings};
+}
+try { adopt(JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) { $("msg").textContent = "Could not read saved work: " + e; }
+
+function store() {
+  try { localStorage.setItem(KEY, JSON.stringify(labels)); }
+  catch (e) { alert("Autosave failed. Download your labels now. " + e); }
+}
+const src = i => `frames/${encodeURIComponent(video)}/${frames[video][i]}.jpg`;
+const cache = [];
+function show(i) {
+  at = Math.max(0, Math.min(frames[video].length - 1, i));
+  $("img").src = src(at);
+  for (let k = 1; k <= 8; k++) if (at + k < frames[video].length) { const im = new Image(); im.src = src(at + k); cache[k] = im; }
+  const f = frames[video][at];
+  $("pos").textContent = `frame ${f} of ${DATA.videos[video].t_ms.length - 1}, ${(DATA.videos[video].t_ms[f] / 1000).toFixed(2)} s`;
+  $("seek").value = at;
+}
+function stop() { clearInterval(timer); timer = null; $("play").textContent = "Play"; }
+function play() {
+  if (timer) return stop();
+  $("play").textContent = "Pause";
+  timer = setInterval(() => at + 1 < frames[video].length ? show(at + 1) : stop(), 60);
+}
+function problems(s) {
+  const out = [], missing = DATA.events.filter(e => !(e in s.events));
+  if (missing.length) out.push("Not set: " + missing.join(", "));
+  const set = DATA.events.filter(e => s.events[e] != null);
+  for (let i = 1; i < set.length; i++)
+    if (s.events[set[i]] < s.events[set[i - 1]]) out.push(`${set[i]} is before ${set[i - 1]}`);
+  if (!missing.length && !set.length) out.push("Every event is \"can't tell\": delete this swing instead");
+  return out;
+}
+function button(text, fn) { const b = document.createElement("button"); b.textContent = text; b.onclick = e => { e.stopPropagation(); fn(); }; return b; }
+function setEvent(k, name, value) {
+  if (value === undefined) delete labels[video].swings[k].events[name]; else labels[video].swings[k].events[name] = value;
+  active = k; changed();
+}
+// Editing a finished clip un-finishes it when the edit leaves a problem.
+function changed() {
+  if (labels[video].swings.some(s => problems(s).length)) labels[video].done = false;
+  store(); render();
+}
+function render() {
+  const L = labels[video];
+  for (const o of $("video").options) o.textContent = o.value + (labels[o.value].done ? " ✓" : "");
+  $("done").checked = L.done;
+  $("swings").replaceChildren(...L.swings.map((s, k) => {
+    const box = document.createElement("div");
+    box.className = "swing" + (k === active ? " active" : "");
+    box.onclick = () => { active = k; render(); };
+    const head = document.createElement("div");
+    head.className = "row";
+    head.append(`Swing ${k + 1}`, button("Delete", () => { if (confirm(`Delete swing ${k + 1}?`)) { L.swings.splice(k, 1); active = Math.max(0, L.swings.length - 1); changed(); } }));
+    box.append(head);
+    DATA.events.forEach((name, n) => {
+      const row = document.createElement("div");
+      row.className = "ev";
+      const label = document.createElement("span");
+      label.textContent = `${n + 1} ${name}`;
+      const v = s.events[name];
+      const value = v == null ? document.createElement("span") : button(String(v), () => { stop(); active = k; render(); show(frames[video].indexOf(v)); });
+      if (v === null) value.textContent = "can't tell"; else if (v === undefined) value.textContent = "–";
+      row.append(label, value, button("Set", () => setEvent(k, name, frames[video][at])), button("Can't tell", () => setEvent(k, name, null)));
+      if (k === active) { const h = document.createElement("small"); h.textContent = HELP[name]; row.append(h); }
+      box.append(row);
+    });
+    const p = document.createElement("div");
+    p.className = "warn";
+    p.textContent = problems(s).join(". ");
+    box.append(p);
+    return box;
+  }));
+}
+function open_(v) { stop(); video = v; active = 0; $("msg").textContent = ""; $("video").value = v; $("seek").max = frames[v].length - 1; render(); show(0); }
+
+for (const v of names) $("video").add(new Option(v, v));
+$("video").onchange = e => { open_(e.target.value); e.target.blur(); };
+$("seek").oninput = e => { stop(); show(+e.target.value); };
+$("play").onclick = play;
+$("add").onclick = () => { active = labels[video].swings.push({events: {}}) - 1; labels[video].done = false; store(); render(); };
+$("done").onchange = e => {
+  const bad = labels[video].swings.some(s => problems(s).length);
+  $("msg").textContent = e.target.checked && bad ? "Fix the problems shown below first." : "";
+  labels[video].done = e.target.checked && !bad;
+  store(); render();
+};
+function exported() {
+  const videos = {};
+  for (const v of names) videos[v] = {...labels[v], t_ms: DATA.videos[v].t_ms, repeats: DATA.videos[v].repeats};
+  return {format: DATA.format, videos};
+}
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(exported())], {type: "application/json"}));
+  a.download = "event_labels.json"; a.click(); URL.revokeObjectURL(a.href);
+};
+$("load").onchange = async e => {
+  try {
+    const j = JSON.parse(await e.target.files[0].text());
+    if (j.format !== DATA.format) throw new Error("not an event label file");
+    if (confirm("Replace the labels on this page with the file's?")) { adopt(j.videos); store(); open_(video); }
+  } catch (err) { $("msg").textContent = "Could not load: " + err.message; }
+  e.target.value = "";
+};
+$("view").onwheel = e => {
+  e.preventDefault();
+  zoom = Math.max(1, Math.min(6, zoom * (e.deltaY < 0 ? 1.25 : 0.8)));
+  const r = $("view").getBoundingClientRect();
+  if (zoom === 1 || !$("img").style.transform) $("img").style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`;
+  $("img").style.transform = zoom === 1 ? "" : `scale(${zoom})`;
+};
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  const n = +e.key;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { stop(); show(at + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1)); }
+  else if (e.key === " ") play();
+  else if (n >= 1 && n <= DATA.events.length && labels[video].swings[active]) { stop(); setEvent(active, DATA.events[n - 1], frames[video][at]); }
+  else return;
+  e.preventDefault();
+});
+open_(names[0]);
+</script>
+</body>
+</html>

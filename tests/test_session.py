@@ -3,17 +3,19 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 
 from src.dataio.seq_v2 import load_npz
 from src.models import registry
 from src.session.config import SessionConfig
-from src.session.runner import process_video
+from src.session.runner import main as runner_main, process_video
 from src.session.segment import find_swings
 from src.tracking.tracker import track
 from tests.synthetic_session import SyntheticSwingModel, specs, write_video
-from tests.synthetic_swing import make_swing, to_seq
+from src.dataio.keypoints import BodyKpt
+from tests.synthetic_swing import BH, SwingTiming, make_swing, to_seq
 
 POSE, CLUB = specs()
 PERIOD = SyntheticSwingModel(POSE).period
@@ -132,6 +134,33 @@ class TestSessionRun(SessionTestBase):
         m = process_video(video, self.out("small_motion"), _cfg(), resume=False)
         self.assertEqual(m["perf"]["stage_a"]["frames_dedup"], 0)
 
+    def test_scene_cut_resets_models_between_frames(self):
+        # MediaPipe's VIDEO mode carries landmarks (and wrist visibility) across a cut for ~1 s;
+        # the runner resets every model at a cut, after the frames before it are predicted.
+        import cv2
+        from tests.synthetic_session import encode
+        cut = 25
+        video = self.out("cut.mp4")
+        wr = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 360))
+        for i in range(50):
+            img = np.full((360, 640, 3), 200 if i >= cut else 90, np.uint8)   # new scene at the cut
+            img[:96, :160] = encode(i)                      # index for the stand-in model
+            wr.write(img)
+        wr.release()
+        resets = []
+
+        class Recording(SyntheticSwingModel):
+            def reset(self):
+                resets.append(SyntheticSwingModel.calls)
+
+        registry.register_kind("synthetic_reset", lambda spec: Recording(dataclasses.replace(spec, kind="synthetic")))
+        pose = dataclasses.replace(POSE, kind="synthetic_reset")
+        m = process_video(video, self.out("cut"), SessionConfig(pose=pose, batch_size=16), resume=False)
+        self.assertEqual(m["perf"]["stage_a"]["model_resets_at"], [cut])
+        self.assertEqual(resets, [0, cut])                  # start of video, then once all pre-cut frames ran
+        m = process_video(video, self.out("cut_off"), SessionConfig(pose=pose, cut_reset_mean_diff=0), resume=False)
+        self.assertEqual(m["perf"]["stage_a"]["model_resets_at"], [])
+
 
 class TestConfigAndSegmentation(unittest.TestCase):
     def test_yaml_overrides_and_unknown_keys(self):
@@ -144,6 +173,17 @@ class TestConfigAndSegmentation(unittest.TestCase):
             SessionConfig.from_dict({"chunk_frame": 10})
         with self.assertRaises(ValueError):
             SessionConfig.from_dict({"tracker": {"max_gap": 1}})
+
+    def test_example_config_and_cli_default_to_mediapipe(self):
+        cfg = SessionConfig.from_yaml(os.path.join(os.path.dirname(__file__), "..", "configs", "session.example.yaml"))
+        self.assertEqual((cfg.pose.kind, cfg.pose.schema), ("mediapipe", "mediapipe33"))
+        seen = {}
+        fake = lambda video, out, cfg, resume: seen.update(cfg=cfg) or {"swings": [], "perf": {}}
+        with unittest.mock.patch("src.session.runner.process_video", fake):
+            runner_main(["--video", "v.mp4", "--out", "o", "--pose_weights", "m/pose_landmarker_full.task",
+                         "--club_weights", "c.pt"])
+        self.assertEqual((seen["cfg"].pose.kind, seen["cfg"].pose.schema), ("mediapipe", "mediapipe33"))
+        self.assertEqual((seen["cfg"].club.kind, seen["cfg"].club.schema), ("yolo", "roboflow_v9"))
 
     def test_inference_key_covers_two_stage_weights_and_fallback(self):
         with tempfile.TemporaryDirectory() as d:
@@ -172,6 +212,20 @@ class TestConfigAndSegmentation(unittest.TestCase):
         self.assertEqual(len(wins), 2)
         for s, e in wins:
             self.assertFalse(s < n <= e)
+
+    def test_wrist_jitter_at_the_top_does_not_split_a_slow_swing(self):
+        # Slow-motion footage: the lead wrist jitters at the top more than min_gap_s before the
+        # downswing; frame-to-frame speed made that a second "swing" (Swing5, issue #7).
+        tm = SwingTiming(backswing_s=2.5, pause_s=2.5, downswing_s=0.6, follow_s=1.0)
+        for seed in range(5):
+            with self.subTest(seed=seed):
+                sw = make_swing(fps=30.0, tm=tm, noise_px=1.0)
+                span = np.arange(sw["i_top_end"] - 75, sw["i_top_end"] - 60)
+                jumps = np.random.default_rng(seed).integers(0, 2, len(span))[:, None]   # flips between two spots
+                sw["body"][span, BodyKpt.L_WRIST] += jumps * [0.15 * BH, 0.15 * BH]
+                wins = find_swings(to_seq(sw), SessionConfig().segmentation)
+                self.assertEqual(len(wins), 1)
+                self.assertTrue(wins[0][0] <= sw["i_impact"] <= wins[0][1])
 
 
 if __name__ == "__main__":
