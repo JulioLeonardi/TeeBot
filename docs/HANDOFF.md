@@ -19,7 +19,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 
 1. **Merge [PR #8](https://github.com/JulioLeonardi/TeeBot/pull/8).** Owner.
 2. **Choose how the demo is licensed (§9.4).** Owner. The public repo has no licence file, and the choice affects whether the trained weights can stay private. Settle it before step 6 redeploys the app.
-3. **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
+3. ✅ **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
    - ✅ The labelling sheet (`scripts/build_event_label_sheet.py`) and scorer (`scripts/eval_events.py`) are built. Commands are in §8.
    - ✅ Labels done (2026-12-25): 10 swings on Swing1–5, in `data/annotated_frames/event_labels.json` (git-ignored).
    - Baseline below; step 3a fixed most of it.
@@ -103,12 +103,12 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 
 ### B. Ship the demo
 
-5. **Switch the web app to the session runner.** `modal_app.py` still runs the legacy per-clip pipeline with `best.pt`, and hasn't been redeployed since the #3 fix.
-   - Use MediaPipe Full for pose (step 4). Its `.task` file is Apache-2.0, so it can go in the image; download it at build time.
-   - Call `src.session.runner` with `club_two_stage` and `"<v8n_neg>|<kpt_atto_v1>"` weights from the private Volume (`/data/runs/club/...`), not from the image.
-   - Return keypoints, events, measurements and cues as JSON, and draw the overlay on a browser canvas over the user's own video. This replaces the server-side render and the ffmpeg step.
-   - Feedback reads v1 data today, so it needs a v2 version. Leave the anomaly score out of the app.
-   - *Shortcut if a quick fix is wanted first:* let `club_yolo.py` take a model kind and call `reset()` per video, and keep the legacy overlay and feedback.
+5. ✅ **Web app switched to the session runner** (2026-12-25; not redeployed, that is step 6).
+   - `modal_app.analyze_swing` runs `src.app.result.analyze_video`: the session runner with MediaPipe Full (the `.task` file is downloaded at image build) and `club_two_stage` weights from the private Volume (`/data/runs/club/v8n_neg/weights/best.pt|/data/runs/club/kpt_atto_v1/best.pt`). The result JSON (`teebot.app_result.v1`: per-frame keypoints with measured/estimated state, events, measurements with caveats, cues) goes to `/results/<job>.json`, served at `/result/<job>`.
+   - `web/index.html` plays the user's own file and draws the skeleton, club and current event on a canvas, with jump-to-event buttons, a tab per swing, cues, every measurement with its reliability and caveat, and the "not measured" list. The server-side render, ffmpeg step, anomaly model and `data/models` in the image are gone.
+   - **Cues** (`src/feedback/cues_v2.py`): only the two whose quantity is unchanged from v1, with v1's thresholds and texts: tempo balance (backswing/downswing ratio) and tracking quality (measured fraction of the swing's body points). No new thresholds (#2). None fire on Swing1–5, so the measurements carry the result.
+   - **Checked:** a temporary Modal run on Swing4 (T4, 46 s including a cold start) gave the same events as the local CPU run; headless Chrome against a local stand-in server passed 14 checks (upload, tabs, event buttons land on the right frame, overlay drawn and aligned, no overflow). The Modal run found that MediaPipe needs `libegl1` and `libgles2` in the image.
+   - **Limits:** the browser must be able to play the user's file (HEVC `.mov` from iPhones may not play outside Safari; the page says so and still shows the analysis). The overlay is hidden if the browser shows the video in a different orientation from the server's decode. `score_video` and the v1 feedback stay until Phase 9 (step 20).
 6. **Make it safe to be public, then redeploy.** The controls are listed in §9.5. Redeploy needs your OK. Afterwards, check one clip end to end.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
@@ -158,7 +158,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 148 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 152 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -415,7 +415,7 @@ New small, standalone problems go in GitHub issues, not in docs. The repo is **p
 ## 6. Still open from the plan (non-Modal)
 
 **Phase 8: evaluation tools.** Build these as the Modal work produces data:
-- **Event accuracy:** there are **no labelled events** yet, so event quality is a visual check only (impact within about 1 frame on 4/5 clips). Labelling the 7 events on Swing1–5 (both takes, about 10 swings) takes minutes and gives real frame-error numbers. The sheet and `scripts/eval_events.py` are built; the labels are the missing part (§0 step 3). The sheet hides the detected events so they can't bias the labels.
+- ✅ **Event accuracy:** 10 labelled swings on Swing1–5 and `scripts/eval_events.py` (§0 steps 3, 3a and 4). More labelled footage from other golfers is the open part (step 8).
 - ✅ **Club evaluation:** `scripts/eval_club.py` (PCK in pixels and shaft-relative, false positives per 1000 frames, `--sequential` for temporal models).
 - **Visual QA render** (AUDIT §7): frame, pose, club with measured vs estimated styling, trajectory, phase, confidences. The legacy `src/overlay/render.py` doesn't show v2 states yet.
 - **Benchmarks:** `scripts/bench_session.py` already exists for the pipeline itself (stand-in model).
@@ -426,7 +426,7 @@ New small, standalone problems go in GitHub issues, not in docs. The repo is **p
 - `src/detect/swing_segments.py` (about 110 thresholds; replaced by `src/session/segment.py` for sessions)
 - duplicate helpers and the v1 writers
 
-Then switch `score_video` / Modal to the session runner and make `--phase_backend v2` the default once the anomaly model is retired (#6).
+Then switch `score_video` to the session runner (Modal already uses it, §0 step 5) and make `--phase_backend v2` the default once the anomaly model is retired (#6).
 
 **Known limitations:**
 - **Swing window for legacy feedback:** the per-clip feedback still uses the legacy focus window, which can span a cut (Swing4: frames 101–532 across the cut at 204). The v2 measurements and session runner are unaffected.
@@ -569,7 +569,7 @@ Nothing here is needed for the free demo. **All of §10.1 must be done before ta
 
 | Component | Today | Needed for premium |
 |---|---|---|
-| Pose | MediaPipe Full, Apache-2.0 (chosen 2026-12-25; the web app still runs `yolo11m-pose`, AGPL-3.0, until step 5) | Done once step 5 ships |
+| Pose | MediaPipe Full, Apache-2.0 (in the web app code since step 5; the deployed app still runs `yolo11m-pose`, AGPL-3.0, until the step 6 redeploy) | Done once step 6 redeploys |
 | Club Stage 1 | `v8n_neg`, trained with Ultralytics | YOLOX-Nano/Tiny (Apache-2.0) retrained from scratch or from its own weights, or an Enterprise licence |
 | Club Stage 2 | Fine-tuned from CC-BY-NC weights | **Retrain** from a backbone whose *weights* allow commercial use. Fine-tuning `kpt_atto_v1` further does not remove the restriction |
 | `ultralytics` package | Imported by the pipeline | Remove it from the deployed code and image, unless licensed |

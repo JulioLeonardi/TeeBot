@@ -16,5 +16,6 @@ pyyaml==6.0.5
 timm==1.0.32
 huggingface_hub==2.8.0
 safetensors==0.8.0
-# mediapipe is optional: only the legacy MediaPipe pose backend needs it, and that
-# backend is broken on current mediapipe (issue #1). YOLO pose is the working backend.
+# Pose model (src/models/mediapipe_pose.py, Tasks API). The legacy src/detect/pose_mediapipe.py
+# still uses the removed mp.solutions API and crashes (issue #1).
+mediapipe==1.4.0
