@@ -22,7 +22,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 3. **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
    - ✅ The labelling sheet (`scripts/build_event_label_sheet.py`) and scorer (`scripts/eval_events.py`) are built. Commands are in §8.
    - ✅ Labels done (2026-12-25): 10 swings on Swing1–5, in `data/annotated_frames/event_labels.json` (git-ignored).
-   - Baseline below. **Next:** fix the systematic errors in `src/events/swing_events.py` against these labels (step 3a).
+   - Baseline below; step 3a fixed most of it.
 
    **Event baseline** (2026-12-25): `yolo11m-pose` + two-stage club model with fallback, CPU, `data/outputs/event_sessions/`; output in `data/outputs/event_eval/two_stage.json`. Errors are in video frames; the clips are about 2.5–3× slow motion.
 
@@ -40,13 +40,36 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - Most errors are one-directional, so they come from definitions and thresholds, not noise: takeaway is late, backswing and top are early, finish is very early. Top falls back to the hands, which peak before the club reverses.
    - Swing5's second swing is badly wrong (impact 70 frames early).
    - Event confidence barely separates good from bad detections yet.
-3a. **Fix the event detector against the labels.** Change one event at a time, re-run the scorer, and keep a change only if that event improves without worse impact or top.
-   - **Finish = the held finish pose** (owner, 2026-12-25), not the first fully still frame. The clips cut away before the club settles, and real users won't always stand still. Change the code's finish rule to match; the other events follow the sheet's definitions.
-   - With 10 swings there is a real risk of overfitting. Prefer simple rule fixes over threshold sweeps, and re-check once more labelled footage exists (step 8).
-4. **Pose model comparison (2.2).** Compare `yolo11m-pose` (current) with MediaPipe Pose Landmarker Full first; RTMPose/RTMW (Halpe-26) and `yolo11x-pose` are optional extras.
-   - Score event frame error on the step 3 labels, left/right swap rate and event confidence.
-   - Switch to MediaPipe only if event error doesn't get meaningfully worse. Look closely at the downswing, where the small models disagree most (§9.2).
-   - This needs a new adapter on the MediaPipe Tasks API, which also resolves [#1](https://github.com/JulioLeonardi/TeeBot/issues/1).
+3a. ✅ **Event detector fixed against the labels** (2026-12-25, `src/events/swing_events.py`). Same sessions and scorer as the baseline; output in `data/outputs/event_eval/two_stage_tuned.json`.
+
+   | Event | Median error before → after | Bias after (+ = late) | Within ±5 after |
+   |---|---|---|---|
+   | address | 0 → 0 | +1.0 | 0.88 |
+   | takeaway | 16 → 2 | +1.6 | 0.80 |
+   | backswing | 12.5 → 1 | −0.1 | 0.90 |
+   | top | 12.5 → 3 | −4.9 | 0.60 |
+   | downswing | 7.5 → 2 | −0.8 | 0.90 |
+   | impact | 3 → 1 | −2.2 | 0.80 |
+   | finish | 57 → 35.5 | −40.7 | 0.00 |
+
+   Swings: 10 labelled, 10 detected (the extra Swing5 window is now rejected).
+
+   What changed, each kept only if it improved the scores:
+   - **Downswing anchor:** downward hand speed over ±0.1 s instead of frame to frame. Lead-wrist jitter near the top had moved Swing5's second swing 70 frames early. A regression test covers this.
+   - **Top:** the club's turning point is searched for only from the hands' highest point on, and the club is trusted when found. The club keeps setting after the hands stop, so the old fall-back to the hands was early.
+   - **Takeaway:** the club passing 0.03 body heights confirms the swing has started, then the event walks back to where movement first passed 0.01.
+   - **Still periods:** the "still" speed limit is also capped at 5% of the swing's own peak speed. Slow-motion takeaways otherwise counted as still.
+   - **Backswing:** hands above waist height (40% of the way from hip joints to shoulders), not the hip joints.
+   - **Downswing:** starts at 20% of peak downward hand speed after the top.
+   - **Impact:** the club estimate is used even when the hands disagree. It was closer to the labels in all 3 disagreements.
+   - **Finish:** first frame of the held finish pose (hands above shoulders, club and hands still for 0.2 s), else the last frame.
+
+   Caveats:
+   - **Overfitting:** the thresholds were chosen on the same 10 swings, from one golfer and one session, with no held-out set. Re-check on new footage (step 8) before trusting these numbers.
+   - **Finish** is still 35.5 frames early (median). In 4 of the 6 finish labels the clip cuts away first, and the label is the last frame before the cut. In Swing1 the label waits until the club has stopped completely. Matching those labels would need the club almost motionless, which contradicts the "some sway allowed" definition. **Owner decision (2026-12-25): keep the forgiving rule**; judge finish by eye rather than by these labels.
+   - **Top** is still early on 3 swings (8–14 frames). In a down-the-line view the clubhead moves mostly towards the camera near the top, so its image speed is lowest before it actually turns.
+   - **Swing5's first swing** still has impact 8 frames early: segmentation ends the window before impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)).
+   - **Right after a cut**, wrist jitter can delay the address by a few frames (Swing1, 8 frames in one variant). Better fixed in pose tracking than in event rules.
 
 ### B. Ship the demo
 
@@ -105,7 +128,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 142 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 143 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
