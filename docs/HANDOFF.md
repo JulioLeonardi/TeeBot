@@ -109,7 +109,10 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - **Cues** (`src/feedback/cues_v2.py`): only the two whose quantity is unchanged from v1, with v1's thresholds and texts: tempo balance (backswing/downswing ratio) and tracking quality (measured fraction of the swing's body points). No new thresholds (#2). None fire on Swing1–5, so the measurements carry the result.
    - **Checked:** a temporary Modal run on Swing4 (T4, 46 s including a cold start) gave the same events as the local CPU run; headless Chrome against a local stand-in server passed 14 checks (upload, tabs, event buttons land on the right frame, overlay drawn and aligned, no overflow). The Modal run found that MediaPipe needs `libegl1` and `libgles2` in the image.
    - **Limits:** the browser must be able to play the user's file (HEVC `.mov` from iPhones may not play outside Safari; the page says so and still shows the analysis). The overlay is hidden if the browser shows the video in a different orientation from the server's decode. `score_video` and the v1 feedback stay until Phase 9 (step 20).
-6. **Make it safe to be public, then redeploy.** The controls are listed in §9.5. Redeploy needs your OK. Afterwards, check one clip end to end.
+6. **Make it safe to be public, then redeploy.** Redeploy needs your OK. Afterwards, check one clip end to end.
+   - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function; the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
+   - Checked with a temporary Modal app (not the deployed one): a 51 MB upload gets 413, a non-video gets the friendly error, Swing4 completes, and the job status no longer exposes its timestamp. `cleanup` was not run against the live storage; its first run after the deploy will delete the 7 legacy overlay videos (13.8 MB, all older than 24 h) on the `teebot-results` Volume.
+   - **Owner, before the redeploy:** set a workspace spend limit in the Modal dashboard, settle the licence (step 2), and, for step 7, a Claude API spend limit.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
 9. **Launch polish.** A sample swing that works without uploading, a shareable result, and a README with a demo link, architecture diagram and measured numbers.
@@ -158,7 +161,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 152 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 157 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -549,11 +552,13 @@ Either way, credit the Roboflow dataset (CC BY 4.0) and CADDIE in the app or REA
 
 ### 9.5 Controls before going public
 
-- **Global daily cap** on analyses, plus a Modal spend limit and a Claude API spend limit. The per-IP limit of 5 per day reads the `x-forwarded-for` header, which clients may be able to fake.
-- **Limit clip length and resolution** as well as file size (50 MB today).
-- **Delete uploads and results** on a schedule. Nothing removes files from the `teebot-results` Volume today. Say in the app what is stored and for how long.
-- **Generic error messages.** The app currently returns raw exception text to the user.
-- **Say what it can't do:** single-camera 2D estimates, best from down-the-line, not a substitute for a coach.
+In code since 2026-12-25 (§0 step 6); live after the redeploy:
+- ✅ **Global daily cap** (60 analyses, about Modal's $30/month credit at ~1 cent each) and **per-IP cap** (5). The IP is `request.client.host`: Modal gives the caller's real address there and drops any `X-Forwarded-For` header (checked 2026-12-25), so clients can't fake it. The counters are read-then-write, so a burst can overshoot a cap by a few.
+- ✅ **Clip length and resolution limits** (30 s, 1,800 frames, 4K) as well as file size (50 MB).
+- ✅ **Results and job records deleted after 24 hours** by an hourly function. The upload itself is never saved by the app, but Modal keeps function inputs and outputs for up to 7 days ([Modal security](https://modal.com/docs/guide/security), "Data retention"); the page says so.
+- ✅ **Generic error messages**; problems with the upload itself get a specific, safe message.
+- ✅ **Says what it can't do:** single-camera 2D estimates, best from down-the-line, not a substitute for a coach.
+- **Owner:** a Modal workspace spend limit, and a Claude API spend limit once step 7 adds coaching text. These are dashboard settings, not code.
 
 ### 9.6 What to measure for the resume
 

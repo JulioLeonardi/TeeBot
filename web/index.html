@@ -147,6 +147,18 @@
       color: var(--g1);
     }
 
+    .about {
+      margin-top: 1.5rem;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: #4a7a4a;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .about strong { color: var(--muted); }
+
     .hint {
       margin-top: 1rem;
       font-size: 0.78rem;
@@ -366,10 +378,15 @@
       <p class="drop-title">Drop your swing video here</p>
       <p class="drop-sub">or click to browse your files</p>
       <button class="btn" onclick="document.getElementById('file-input').click()">Choose File</button>
-      <p class="hint">MP4 &middot; MOV &middot; Down-the-line view works best &middot; Up to 50 MB</p>
+      <p class="hint">MP4 &middot; MOV &middot; Down-the-line view works best &middot; Up to 30 seconds and 50 MB</p>
     </div>
     <input type="file" id="file-input" accept="video/*" hidden />
     <div id="error-banner"></div>
+    <div class="about">
+      <p><strong>What it is:</strong> estimates from one camera in 2D: body and club positions, swing events and a few measurements, each with its caveats. It works best filmed down the line (from behind, looking at the target). It is not a substitute for a coach.</p>
+      <p><strong>Your video:</strong> uploaded only to be analysed. TeeBot doesn't save it; our compute provider (Modal) keeps function inputs for up to 7 days, then deletes them. The analysis is deleted after 24 hours. Playback on this page uses the copy on your device.</p>
+      <p><strong>Limits:</strong> 5 analyses per day per connection, and a daily limit for the whole demo.</p>
+    </div>
   </section>
 
   <!-- Loading -->
@@ -440,6 +457,20 @@
   let swing = null;
   let overlayOk = true;
 
+  // Length from the file's metadata, or null if this browser can't read it (the server checks anyway).
+  function videoSeconds(file) {
+    return new Promise(resolve => {
+      const v = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      const done = value => { URL.revokeObjectURL(url); resolve(value); };
+      v.preload = 'metadata';
+      v.onloadedmetadata = () => done(Number.isFinite(v.duration) ? v.duration : null);
+      v.onerror = () => done(null);
+      setTimeout(() => done(null), 5000);
+      v.src = url;
+    });
+  }
+
   // Drag & drop
   dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
   dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
@@ -484,6 +515,11 @@
   async function handleFile(file) {
     errorBanner.style.display = 'none';
 
+    const seconds = await videoSeconds(file);
+    if (seconds !== null && seconds > 30.5) {
+      showError(`Please trim the video to 30 seconds or less around the swing (this one is ${Math.round(seconds)} s).`);
+      return;
+    }
     if (file.size > 50 * 1024 * 1024) {
       showError('File exceeds 50 MB. Please trim the video and try again.');
       return;
@@ -499,7 +535,6 @@
     let jobId;
     try {
       const res = await fetch('/analyze', { method: 'POST', body: form });
-      if (res.status === 429) { showError('Daily analysis limit reached. Try again tomorrow.'); return; }
       if (!res.ok) { const d = await res.json().catch(() => ({})); showError(d.detail || 'Upload failed.'); return; }
       ({ job_id: jobId } = await res.json());
     } catch {
