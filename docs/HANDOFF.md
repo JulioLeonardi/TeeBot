@@ -20,8 +20,29 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 1. **Merge [PR #8](https://github.com/JulioLeonardi/TeeBot/pull/8).** Owner.
 2. **Choose how the demo is licensed (§9.4).** Owner. The public repo has no licence file, and the choice affects whether the trained weights can stay private. Settle it before step 6 redeploys the app.
 3. **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
-   - An agent builds a small labelling sheet and `scripts/eval_events.py`.
-   - Owner: label the 7 events on Swing1–5 (about 10 swings).
+   - ✅ The labelling sheet (`scripts/build_event_label_sheet.py`) and scorer (`scripts/eval_events.py`) are built. Commands are in §8.
+   - ✅ Labels done (2026-12-25): 10 swings on Swing1–5, in `data/annotated_frames/event_labels.json` (git-ignored).
+   - Baseline below. **Next:** fix the systematic errors in `src/events/swing_events.py` against these labels (step 3a).
+
+   **Event baseline** (2026-12-25): `yolo11m-pose` + two-stage club model with fallback, CPU, `data/outputs/event_sessions/`; output in `data/outputs/event_eval/two_stage.json`. Errors are in video frames; the clips are about 2.5–3× slow motion.
+
+   | Event | n | Median error | Bias (+ = late) | Within ±2 | Within ±5 |
+   |---|---|---|---|---|---|
+   | address | 8 | 0 | +5.8 | 0.88 | 0.88 |
+   | takeaway | 10 | 16 | +22.1 | 0.10 | 0.10 |
+   | backswing | 10 | 12.5 | −14.4 | 0.00 | 0.00 |
+   | top | 10 | 12.5 | −12.0 | 0.30 | 0.30 |
+   | downswing | 10 | 7.5 | +3.8 | 0.30 | 0.40 |
+   | impact | 10 | 3 | −8.5 | 0.50 | 0.80 |
+   | finish | 6 | 57 | −66.8 | 0.00 | 0.00 |
+
+   - Swings: 10 labelled, 11 detected, none missed. The extra one is the Swing5 split ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)).
+   - Most errors are one-directional, so they come from definitions and thresholds, not noise: takeaway is late, backswing and top are early, finish is very early. Top falls back to the hands, which peak before the club reverses.
+   - Swing5's second swing is badly wrong (impact 70 frames early).
+   - Event confidence barely separates good from bad detections yet.
+3a. **Fix the event detector against the labels.** Change one event at a time, re-run the scorer, and keep a change only if that event improves without worse impact or top.
+   - **Finish = the held finish pose** (owner, 2026-12-25), not the first fully still frame. The clips cut away before the club settles, and real users won't always stand still. Change the code's finish rule to match; the other events follow the sheet's definitions.
+   - With 10 swings there is a real risk of overfitting. Prefer simple rule fixes over threshold sweeps, and re-check once more labelled footage exists (step 8).
 4. **Pose model comparison (2.2).** Compare `yolo11m-pose` (current) with MediaPipe Pose Landmarker Full first; RTMPose/RTMW (Halpe-26) and `yolo11x-pose` are optional extras.
    - Score event frame error on the step 3 labels, left/right swap rate and event confidence.
    - Switch to MediaPipe only if event error doesn't get meaningfully worse. Look closely at the downswing, where the small models disagree most (§9.2).
@@ -84,7 +105,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 131 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 142 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -342,7 +363,7 @@ New small, standalone problems go in GitHub issues, not in docs. The repo is **p
 ## 6. Still open from the plan (non-Modal)
 
 **Phase 8: evaluation tools.** Build these as the Modal work produces data:
-- **Event accuracy:** there are **no labelled events** yet, so event quality is a visual check only (impact within about 1 frame on 4/5 clips). Labelling the 7 events on Swing1–5 (both takes, about 10 swings) takes minutes and gives real frame-error numbers. Build a small labelling sheet + `scripts/eval_events.py`.
+- **Event accuracy:** there are **no labelled events** yet, so event quality is a visual check only (impact within about 1 frame on 4/5 clips). Labelling the 7 events on Swing1–5 (both takes, about 10 swings) takes minutes and gives real frame-error numbers. The sheet and `scripts/eval_events.py` are built; the labels are the missing part (§0 step 3). The sheet hides the detected events so they can't bias the labels.
 - ✅ **Club evaluation:** `scripts/eval_club.py` (PCK in pixels and shaft-relative, false positives per 1000 frames, `--sequential` for temporal models).
 - **Visual QA render** (AUDIT §7): frame, pose, club with measured vs estimated styling, trajectory, phase, confidences. The legacy `src/overlay/render.py` doesn't show v2 states yet.
 - **Benchmarks:** `scripts/bench_session.py` already exists for the pipeline itself (stand-in model).
@@ -374,6 +395,7 @@ Then switch `score_video` / Modal to the session runner and make `--phase_backen
 - **No local GPU:** GPU work runs on Modal.
 - **CADDIE:** no public weights, code or dataset. Cite the paper (local `CADDIE.pdf`, git-ignored) wherever its ideas are used.
 - **Weights and data stay private** (git-ignored); the repo is public.
+- **Finish event (2026-12-25):** the first frame of the held finish pose (follow-through complete, hands high, facing the target; some sway allowed), not the first fully still frame.
 - **Product (2026-12-19):** a **free portfolio demo** for now. The owner will absorb modest API and GPU costs. A paid version is only a possibility; §10 lists what it would require.
 
 ---
@@ -397,6 +419,10 @@ py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirement
 .venv/Scripts/python.exe scripts/eval_club.py --kind club_two_stage --weights "<det.pt>|<heatmap.pt>" \
     --split_dir data/annotated_frames/club_split_v1 --split test --videos data/swing_videos --sequential \
     --negatives "data/negative_videos/Cut nature trail.mp4" --out data/outputs/club_eval/run.json
+# swing events: build the labelling page, then score sessions against the saved labels
+.venv/Scripts/python.exe scripts/build_event_label_sheet.py --videos "data/swing_videos/*.mp4" --out data/outputs/event_sheet
+.venv/Scripts/python.exe scripts/eval_events.py --labels data/annotated_frames/event_labels.json \
+    --sessions "data/outputs/event_sessions/*/session.json" --out data/outputs/event_eval/two_stage.json
 # Modal: training and benchmarks (see the docstrings in modal_train.py / modal_bench.py)
 #   modal run --detach modal_train.py::main --name <run> --model yolo11n.pt --split club_split_v1_neg
 #   modal run --detach modal_train.py::heatmap --name <run> --det-run <detector run>
