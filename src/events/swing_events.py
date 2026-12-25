@@ -129,7 +129,7 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     # Downward speed is measured over a short span, not frame to frame, so wrist
     # jitter (common for the occluded lead wrist at the top) cannot outrun the real downswing.
     if main_sp is hands_sp:
-        down_sp = _span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s) / sig.bh
+        down_sp = span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s) / sig.bh
         if np.isfinite(down_sp).any() and np.nanmax(down_sp) > 0:
             main_sp = np.where(down_sp > 0, down_sp, np.nan)
     peak = int(np.nanargmax(main_sp))
@@ -264,7 +264,7 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     # downward speed (top to impact), measured over the anchor span to ignore jitter.
     downswing = None
     if sig.hands is not None and impact > top + 1:
-        down_sp = _span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s)
+        down_sp = span_velocity(sig.hands[:, 1], t, cfg.anchor_half_span_s)
         seg = np.arange(top + 1, impact)
         win = down_sp[top:impact + 1]
         if np.isfinite(win).any() and np.nanmax(win) > 0:
@@ -383,7 +383,7 @@ def _speed(p: Optional[np.ndarray], t: np.ndarray) -> Optional[np.ndarray]:
     return np.linalg.norm(v, axis=1)
 
 
-def _span_velocity(y: np.ndarray, t: np.ndarray, half_s: float) -> np.ndarray:
+def span_velocity(y: np.ndarray, t: np.ndarray, half_s: float) -> np.ndarray:
     """dy/dt over [t - half_s, t + half_s] (nearest frames, clipped at the ends); NaN where unknown."""
     n = len(t)
     lo = np.clip(np.searchsorted(t, t - half_s), 0, n - 1)

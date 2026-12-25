@@ -2,7 +2,7 @@
 Session settings. Defaults live in the dataclasses; a YAML file can override any
 subset, e.g.
 
-    pose:  {weights: yolo11m-pose.pt, device: cuda:0}
+    pose:  {kind: mediapipe, weights: data/models/mediapipe/pose_landmarker_full.task, schema: mediapipe33}
     club:  {weights: data/models/YOLO/best.pt, conf: 0.25}
     chunk_frames: 1800
     tracker: {max_gap_ms: 80}
@@ -39,6 +39,7 @@ class SegmentationConfig:
     pre_s: float = 10.0
     post_s: float = 8.0
     min_backswing_s: float = 0.25 # accepted swings need a real backswing (video time)
+    hand_speed_half_span_s: float = 0.1  # downward hand speed is measured over +-this span
 
 
 @dataclass

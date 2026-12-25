@@ -3,17 +3,19 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 
 from src.dataio.seq_v2 import load_npz
 from src.models import registry
 from src.session.config import SessionConfig
-from src.session.runner import process_video
+from src.session.runner import main as runner_main, process_video
 from src.session.segment import find_swings
 from src.tracking.tracker import track
 from tests.synthetic_session import SyntheticSwingModel, specs, write_video
-from tests.synthetic_swing import make_swing, to_seq
+from src.dataio.keypoints import BodyKpt
+from tests.synthetic_swing import BH, SwingTiming, make_swing, to_seq
 
 POSE, CLUB = specs()
 PERIOD = SyntheticSwingModel(POSE).period
@@ -145,6 +147,17 @@ class TestConfigAndSegmentation(unittest.TestCase):
         with self.assertRaises(ValueError):
             SessionConfig.from_dict({"tracker": {"max_gap": 1}})
 
+    def test_example_config_and_cli_default_to_mediapipe(self):
+        cfg = SessionConfig.from_yaml(os.path.join(os.path.dirname(__file__), "..", "configs", "session.example.yaml"))
+        self.assertEqual((cfg.pose.kind, cfg.pose.schema), ("mediapipe", "mediapipe33"))
+        seen = {}
+        fake = lambda video, out, cfg, resume: seen.update(cfg=cfg) or {"swings": [], "perf": {}}
+        with unittest.mock.patch("src.session.runner.process_video", fake):
+            runner_main(["--video", "v.mp4", "--out", "o", "--pose_weights", "m/pose_landmarker_full.task",
+                         "--club_weights", "c.pt"])
+        self.assertEqual((seen["cfg"].pose.kind, seen["cfg"].pose.schema), ("mediapipe", "mediapipe33"))
+        self.assertEqual((seen["cfg"].club.kind, seen["cfg"].club.schema), ("yolo", "roboflow_v9"))
+
     def test_inference_key_covers_two_stage_weights_and_fallback(self):
         with tempfile.TemporaryDirectory() as d:
             det, kpt = os.path.join(d, "det.pt"), os.path.join(d, "kpt.pt")
@@ -172,6 +185,20 @@ class TestConfigAndSegmentation(unittest.TestCase):
         self.assertEqual(len(wins), 2)
         for s, e in wins:
             self.assertFalse(s < n <= e)
+
+    def test_wrist_jitter_at_the_top_does_not_split_a_slow_swing(self):
+        # Slow-motion footage: the lead wrist jitters at the top more than min_gap_s before the
+        # downswing; frame-to-frame speed made that a second "swing" (Swing5, issue #7).
+        tm = SwingTiming(backswing_s=2.5, pause_s=2.5, downswing_s=0.6, follow_s=1.0)
+        for seed in range(5):
+            with self.subTest(seed=seed):
+                sw = make_swing(fps=30.0, tm=tm, noise_px=1.0)
+                span = np.arange(sw["i_top_end"] - 75, sw["i_top_end"] - 60)
+                jumps = np.random.default_rng(seed).integers(0, 2, len(span))[:, None]   # flips between two spots
+                sw["body"][span, BodyKpt.L_WRIST] += jumps * [0.15 * BH, 0.15 * BH]
+                wins = find_swings(to_seq(sw), SessionConfig().segmentation)
+                self.assertEqual(len(wins), 1)
+                self.assertTrue(wins[0][0] <= sw["i_impact"] <= wins[0][1])
 
 
 if __name__ == "__main__":

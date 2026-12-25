@@ -52,7 +52,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    | impact | 3 → 1 | −2.2 | 0.80 |
    | finish | 57 → 35.5 | −40.7 | 0.00 |
 
-   Swings: 10 labelled, 10 detected (the extra Swing5 window is now rejected).
+   Swings: 10 labelled, 10 detected (the extra Swing5 window is now rejected; step 4 fixed the split itself).
 
    What changed, each kept only if it improved the scores:
    - **Downswing anchor:** downward hand speed over ±0.1 s instead of frame to frame. Lead-wrist jitter near the top had moved Swing5's second swing 70 frames early. A regression test covers this.
@@ -68,16 +68,46 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - **Overfitting:** the thresholds were chosen on the same 10 swings, from one golfer and one session, with no held-out set. Re-check on new footage (step 8) before trusting these numbers.
    - **Finish** is still 35.5 frames early (median). In 4 of the 6 finish labels the clip cuts away first, and the label is the last frame before the cut. In Swing1 the label waits until the club has stopped completely. Matching those labels would need the club almost motionless, which contradicts the "some sway allowed" definition. **Owner decision (2026-12-25): keep the forgiving rule**; judge finish by eye rather than by these labels.
    - **Top** is still early on 3 swings (8–14 frames). In a down-the-line view the clubhead moves mostly towards the camera near the top, so its image speed is lowest before it actually turns.
-   - **Swing5's first swing** still has impact 8 frames early: segmentation ends the window before impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)).
+   - **Swing5's first swing** had impact 8 frames early because segmentation ended the window before impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)). Fixed in step 4; the table above is from before that fix.
    - **Right after a cut**, wrist jitter can delay the address by a few frames (Swing1, 8 frames in one variant). Better fixed in pose tracking than in event rules.
+
+4. ✅ **Pose model comparison (2.2): MediaPipe Pose Landmarker Full vs `yolo11m-pose`** (2026-12-25). Same club model, labels and scorer as step 3a. Sessions are in `data/outputs/event_sessions/` and `data/outputs/event_sessions_mp/`; output in `data/outputs/event_eval/yolo11m_seg.json` and `mediapipe_full_seg.json`. The adapter is `src/models/mediapipe_pose.py` (registry kind `mediapipe`, Tasks API in VIDEO mode, weights in `data/models/mediapipe/`, git-ignored). RTMPose/RTMW and `yolo11x-pose` were not run.
+
+   | Event | yolo11m median / mean error | MediaPipe Full median / mean error |
+   |---|---|---|
+   | address | 0 / 1.0 | 2.5 / 8.9 |
+   | takeaway | 2 / 3.0 | 5 / 8.4 |
+   | backswing | 1 / 1.7 | 1 / 1.6 |
+   | top | 3 / 4.9 | 3 / 4.9 |
+   | downswing | 2 / 2.4 | 2 / 2.1 |
+   | impact | 0.5 / 1.4 | 0.5 / 1.4 |
+   | finish | 35.5 / 40.7 | 30.5 / 38.0 |
+
+   | Measure | yolo11m | MediaPipe Full |
+   |---|---|---|
+   | Swings found (10 labelled) | 10, none extra | 10, none extra |
+   | Tempo ratio error, median / max | 12% / 28% | 13% / 29% |
+   | Left/right swaps, all frames | 74 | 36 |
+   | Pose + club, CPU ms per frame | 200 | 87 |
+
+   Keypoints from the two models agree to a median of 2–3% of body height.
+
+   Reading:
+   - **From backswing to impact the two models score the same.** The downswing, where the small models were expected to differ most, is no worse.
+   - **Address and takeaway are worse with MediaPipe.** After a scene cut, MediaPipe gives single-frame wrist glitches that break the still period before the swing (Swing4's second swing: address 22 frames late).
+   - **Bias:** every threshold in step 3a was tuned on `yolo11m` sessions, so this comparison favours it.
+   - **Decision (owner, 2026-12-25): MediaPipe Full is the pose model.** It is Apache-2.0 (§9.4), more than twice as fast on CPU, swaps left and right half as often, and can run in the browser (step 12). `configs/session.example.yaml` uses it, and the runner's `--pose_weights` picks it for a `.task` file.
+   - **Next:** fix the address glitches with a short median filter on the wrists or a check for one-frame jumps, not with new event thresholds. Then re-check the event scores, since the thresholds were tuned on `yolo11m`.
+
+   The comparison also found a segmentation bug, now fixed: `find_swings` used frame-to-frame hand speed, so lead-wrist jitter near the top split slow swings. It now uses hand speed over ±0.1 s (`SegmentationConfig.hand_speed_half_span_s`), the same measure as the downswing anchor. This fixes [#7](https://github.com/JulioLeonardi/TeeBot/issues/7) for `yolo11m` too, and stops MediaPipe missing Swing5's second swing (it had been split into 3 rejected windows). A regression test covers it.
 
 ### B. Ship the demo
 
 5. **Switch the web app to the session runner.** `modal_app.py` still runs the legacy per-clip pipeline with `best.pt`, and hasn't been redeployed since the #3 fix.
+   - Use MediaPipe Full for pose (step 4). Its `.task` file is Apache-2.0, so it can go in the image; download it at build time.
    - Call `src.session.runner` with `club_two_stage` and `"<v8n_neg>|<kpt_atto_v1>"` weights from the private Volume (`/data/runs/club/...`), not from the image.
    - Return keypoints, events, measurements and cues as JSON, and draw the overlay on a browser canvas over the user's own video. This replaces the server-side render and the ffmpeg step.
    - Feedback reads v1 data today, so it needs a v2 version. Leave the anomaly score out of the app.
-   - Fix [#7](https://github.com/JulioLeonardi/TeeBot/issues/7) (Swing5 take split at impact) here, since the app will now show swing counts.
    - *Shortcut if a quick fix is wanted first:* let `club_yolo.py` take a model kind and call `reset()` per video, and keep the legacy overlay and feedback.
 6. **Make it safe to be public, then redeploy.** The controls are listed in §9.5. Redeploy needs your OK. Afterwards, check one clip end to end.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
@@ -88,7 +118,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 
 10. **Run pose first, then the club model only around each swing.** `find_swings` uses only the hands, but its windows (up to 10 s before and 8 s after) cover most of a short clip, so tighten them. Check that address and finish events don't move.
 11. **Skip Stage 1 while tracking is confident.** `TwoStageClubModel` already predicts the next box for its fallback; use it on purpose and re-detect every 2–3 frames. CADDIE's 20-frame stride was measured at 200–300 fps, so it does not carry over to 30 fps [CADDIE §3.3, Table 4]. Accept only if Swing3 PCK and false positives hold.
-12. **Move pose into the browser**, if step 4 chose MediaPipe. Test on real phones. The club model stays on the server (§9.1).
+12. **Move pose into the browser** (MediaPipe, chosen in step 4). Test on real phones. The club model stays on the server (§9.1).
 
 ### D. Better club model
 
@@ -128,7 +158,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 143 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 147 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -166,7 +196,7 @@ Goal: real GPU numbers that decide the pose and club models. Report measured val
 
 **2.1 notes:**
 - Swing1–4 give 2 swings each.
-- Swing5 gives 3 on both CPU and GPU: one take is split at impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)).
+- Swing5 gave 3 on both CPU and GPU: one take was split at impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7), fixed in §0 step 4).
 - Swing3's top-of-backswing confidence is 0.01 / 0.13, because of the club false positive (§3.1).
 - Results are in `data/outputs/modal_bench/` and on the Volume in `/data/bench/T4/`.
 
@@ -374,10 +404,9 @@ Standalone fixes, queued for agents. Each issue has its own acceptance criteria.
 
 | Issue | What | Priority |
 |---|---|---|
-| [#7](https://github.com/JulioLeonardi/TeeBot/issues/7) | Session segmentation splits one Swing5 take into two windows at impact | Medium: wrong swing count |
 | [#6](https://github.com/JulioLeonardi/TeeBot/issues/6) | `isoforest_pipeline.joblib` won't load on scikit-learn 1.10 | Low: the plan is to retire the anomaly model (§0 step 19) |
 | [#2](https://github.com/JulioLeonardi/TeeBot/issues/2) | Rules / anomaly model silently skipped (missing default paths); Modal passes `rules=[]` | Owner decides the rule thresholds; don't invent them |
-| [#1](https://github.com/JulioLeonardi/TeeBot/issues/1) | Default MediaPipe backend crashes (`mp.solutions` removed) | Medium: the new adapter is needed for the pose comparison (§0 step 4) |
+| [#1](https://github.com/JulioLeonardi/TeeBot/issues/1) | Default MediaPipe backend crashes (`mp.solutions` removed) | Low: the new adapter `src/models/mediapipe_pose.py` replaces it in the session runner; only the legacy `src/detect/pose_mediapipe.py` still crashes, and Phase 9 removes it |
 
 New small, standalone problems go in GitHub issues, not in docs. The repo is **public**: no personal details or private data in issue text.
 
@@ -418,6 +447,7 @@ Then switch `score_video` / Modal to the session runner and make `--phase_backen
 - **No local GPU:** GPU work runs on Modal.
 - **CADDIE:** no public weights, code or dataset. Cite the paper (local `CADDIE.pdf`, git-ignored) wherever its ideas are used.
 - **Weights and data stay private** (git-ignored); the repo is public.
+- **Pose model (2026-12-25):** MediaPipe Pose Landmarker Full, not `yolo11m-pose` (§0 step 4).
 - **Finish event (2026-12-25):** the first frame of the held finish pose (follow-through complete, hands high, facing the target; some sway allowed), not the first fully still frame.
 - **Product (2026-12-19):** a **free portfolio demo** for now. The owner will absorb modest API and GPU costs. A paid version is only a possibility; §10 lists what it would require.
 
@@ -539,7 +569,7 @@ Nothing here is needed for the free demo. **All of §10.1 must be done before ta
 
 | Component | Today | Needed for premium |
 |---|---|---|
-| Pose | `yolo11m-pose`, AGPL-3.0 | MediaPipe (Apache-2.0), or an Ultralytics Enterprise licence |
+| Pose | MediaPipe Full, Apache-2.0 (chosen 2026-12-25; the web app still runs `yolo11m-pose`, AGPL-3.0, until step 5) | Done once step 5 ships |
 | Club Stage 1 | `v8n_neg`, trained with Ultralytics | YOLOX-Nano/Tiny (Apache-2.0) retrained from scratch or from its own weights, or an Enterprise licence |
 | Club Stage 2 | Fine-tuned from CC-BY-NC weights | **Retrain** from a backbone whose *weights* allow commercial use. Fine-tuning `kpt_atto_v1` further does not remove the restriction |
 | `ultralytics` package | Imported by the pipeline | Remove it from the deployed code and image, unless licensed |

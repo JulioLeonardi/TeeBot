@@ -20,7 +20,11 @@ peak memory per stage go to `session.json["perf"]`.
 
 CLI:
   python -m src.session.runner --video V.mp4 --out OUT_DIR \
-      --pose_weights yolo11m-pose.pt --club_weights data/models/YOLO/best.pt [--config cfg.yaml]
+      --pose_weights data/models/mediapipe/pose_landmarker_full.task \
+      --club_weights data/models/YOLO/best.pt [--config cfg.yaml]
+
+A `.task` pose file is MediaPipe Pose Landmarker (the default pose model, HANDOFF §0 step 4);
+anything else is a COCO-17 YOLO pose model.
 """
 
 from __future__ import annotations
@@ -487,7 +491,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", required=True, help="Session output directory")
     ap.add_argument("--config", help="YAML overrides (see src/session/config.py)")
-    ap.add_argument("--pose_weights", help="Pose model weights (COCO-17 YOLO pose)")
+    ap.add_argument("--pose_weights", help="Pose model: a MediaPipe .task file, or COCO-17 YOLO pose weights")
     ap.add_argument("--club_weights", help="Club keypoint model weights (Roboflow v9 schema)")
     ap.add_argument("--device", help="Device for both models, e.g. cpu, cuda:0, auto")
     ap.add_argument("--handedness", choices=["right", "left"])
@@ -499,7 +503,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     for key, weights, schema in (("pose", args.pose_weights, "coco17"), ("club", args.club_weights, "roboflow_v9")):
         spec = getattr(cfg, key)
         if weights:
-            spec = dataclasses.replace(spec, weights=weights) if spec else ModelSpec("yolo", weights, schema)
+            if spec:
+                spec = dataclasses.replace(spec, weights=weights)
+            elif key == "pose" and weights.endswith(".task"):
+                spec = ModelSpec("mediapipe", weights, "mediapipe33", conf=0.5)
+            else:
+                spec = ModelSpec("yolo", weights, schema)
         if spec is not None and args.device:
             spec = dataclasses.replace(spec, device=args.device)
         setattr(cfg, key, spec)
