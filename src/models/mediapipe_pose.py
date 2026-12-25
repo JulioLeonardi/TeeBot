@@ -4,7 +4,8 @@ MediaPipe Pose Landmarker (Tasks API) behind the common `KeypointModel` interfac
 ModelSpec("mediapipe", "<pose_landmarker_*.task>", "mediapipe33", conf=0.5): `conf` sets the
 detection, presence and tracking thresholds; `device` is ignored (CPU). Runs in VIDEO mode, as in a
 browser: after the first detection it tracks the golfer from frame to frame, so `predict` assumes
-consecutive frames of one video (as in the session runner). Call `reset()` before a new video.
+consecutive frames of one video (as in the session runner). Call `reset()` before a new video and at a
+scene cut, or its smoothing carries the last scene's landmarks over for ~1 s (the runner does both).
 Keypoint confidence = landmark visibility; box confidence = mean landmark presence.
 """
 

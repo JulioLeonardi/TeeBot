@@ -52,6 +52,10 @@ class SessionConfig:
     # A frame is a repeat when NO pixel of a 320x180 grey thumbnail changed by more than this.
     # (A mean-difference test is wrong: a moving golfer is a small part of the image.)
     dedupe_max_diff: int = 8
+    # A scene cut resets the models' frame-to-frame state (MediaPipe's tracking and smoothing would
+    # otherwise carry the last swing's landmarks into the next one for ~1 s). A frame is a cut when the
+    # MEAN grey-thumbnail change exceeds this: cuts measured 8.8-24.3, swing motion at most 2.5. 0 = off.
+    cut_reset_mean_diff: float = 5.0
     handedness: str = "right"
     release_models: bool = False             # free models (and GPU cache) after the session
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
@@ -78,11 +82,12 @@ class SessionConfig:
         return SessionConfig.from_dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
 
     def inference_key(self) -> str:
-        """Hash of everything that changes Stage A output (models + dedupe), for resume safety."""
+        """Hash of everything that changes Stage A output (models, dedupe, cut resets), for resume safety."""
         payload = {
             "pose": None if self.pose is None else {**dataclasses.asdict(self.pose), "weights_sha": weights_digest(self.pose.weights)},
             "club": None if self.club is None else {**dataclasses.asdict(self.club), "weights_sha": weights_digest(self.club.weights)},
             "dedupe": self.dedupe, "dedupe_max_diff": self.dedupe_max_diff,
+            "cut_reset_mean_diff": self.cut_reset_mean_diff,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 

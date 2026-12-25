@@ -103,7 +103,7 @@ def _stage_a(video: str, out: Path, cfg: SessionConfig, manifest: Dict[str, Any]
     done = int(manifest["progress"]["frames_done"])
     t0 = time.perf_counter()
     stats = {"frames_decoded": 0, "frames_inferred": 0, "frames_dedup": 0, "frames_skipped_resume": done,
-             "decode_s": 0.0, "infer_s": 0.0}
+             "decode_s": 0.0, "infer_s": 0.0, "model_resets_at": []}
 
     chunk = _ChunkBuffer(models)
     batch: List[tuple] = []           # (index, t_ms, image or None if duplicate)
@@ -141,12 +141,20 @@ def _stage_a(video: str, out: Path, cfg: SessionConfig, manifest: Dict[str, Any]
             if f is None:
                 break
             stats["frames_decoded"] += 1
-            thumb = _thumb(f.image) if cfg.dedupe else None
-            is_dup = (cfg.dedupe and prev_thumb is not None
-                      and int(np.abs(thumb - prev_thumb).max()) <= cfg.dedupe_max_diff)
+            thumb = _thumb(f.image) if (cfg.dedupe or cfg.cut_reset_mean_diff) else None
+            diff = None if prev_thumb is None else np.abs(thumb - prev_thumb)
+            is_dup = cfg.dedupe and diff is not None and int(diff.max()) <= cfg.dedupe_max_diff
+            is_cut = bool(cfg.cut_reset_mean_diff) and diff is not None and float(diff.mean()) > cfg.cut_reset_mean_diff
             prev_thumb = thumb
             if f.index < done:
                 continue                                  # already on disk (resume)
+            if is_cut:
+                if batch:
+                    flush_batch()                         # frames before the cut use the old state
+                for m in models.values():
+                    if hasattr(m, "reset"):
+                        m.reset()
+                stats["model_resets_at"].append(f.index)
             if is_dup and (batch or last_result is not None):
                 stats["frames_dedup"] += 1
                 batch.append((f.index, f.t_ms, None))

@@ -69,19 +69,19 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - **Finish** is still 35.5 frames early (median). In 4 of the 6 finish labels the clip cuts away first, and the label is the last frame before the cut. In Swing1 the label waits until the club has stopped completely. Matching those labels would need the club almost motionless, which contradicts the "some sway allowed" definition. **Owner decision (2026-12-25): keep the forgiving rule**; judge finish by eye rather than by these labels.
    - **Top** is still early on 3 swings (8–14 frames). In a down-the-line view the clubhead moves mostly towards the camera near the top, so its image speed is lowest before it actually turns.
    - **Swing5's first swing** had impact 8 frames early because segmentation ended the window before impact ([#7](https://github.com/JulioLeonardi/TeeBot/issues/7)). Fixed in step 4; the table above is from before that fix.
-   - **Right after a cut**, wrist jitter can delay the address by a few frames (Swing1, 8 frames in one variant). Better fixed in pose tracking than in event rules.
+   - **Right after a cut**, wrist jitter could delay the address. With MediaPipe this was its tracking carried across the cut; step 4 fixed it by resetting the model at cuts.
 
 4. ✅ **Pose model comparison (2.2): MediaPipe Pose Landmarker Full vs `yolo11m-pose`** (2026-12-25). Same club model, labels and scorer as step 3a. Sessions are in `data/outputs/event_sessions/` and `data/outputs/event_sessions_mp/`; output in `data/outputs/event_eval/yolo11m_seg.json` and `mediapipe_full_seg.json`. The adapter is `src/models/mediapipe_pose.py` (registry kind `mediapipe`, Tasks API in VIDEO mode, weights in `data/models/mediapipe/`, git-ignored). RTMPose/RTMW and `yolo11x-pose` were not run.
 
-   | Event | yolo11m median / mean error | MediaPipe Full median / mean error |
-   |---|---|---|
-   | address | 0 / 1.0 | 2.5 / 8.9 |
-   | takeaway | 2 / 3.0 | 5 / 8.4 |
-   | backswing | 1 / 1.7 | 1 / 1.6 |
-   | top | 3 / 4.9 | 3 / 4.9 |
-   | downswing | 2 / 2.4 | 2 / 2.1 |
-   | impact | 0.5 / 1.4 | 0.5 / 1.4 |
-   | finish | 35.5 / 40.7 | 30.5 / 38.0 |
+   | Event | yolo11m median / mean error | MediaPipe Full, before | MediaPipe Full, reset at cuts |
+   |---|---|---|---|
+   | address | 0 / 1.0 | 2.5 / 8.9 | 0 / 0.1 |
+   | takeaway | 2 / 3.0 | 5 / 8.4 | 1.5 / 2.4 |
+   | backswing | 1 / 1.7 | 1 / 1.6 | 1.5 / 1.8 |
+   | top | 3 / 4.9 | 3 / 4.9 | 3 / 4.9 |
+   | downswing | 2 / 2.4 | 2 / 2.1 | 2 / 1.9 |
+   | impact | 0.5 / 1.4 | 0.5 / 1.4 | 0.5 / 1.4 |
+   | finish | 35.5 / 40.7 | 30.5 / 38.0 | 32 / 38.7 |
 
    | Measure | yolo11m | MediaPipe Full |
    |---|---|---|
@@ -94,10 +94,10 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 
    Reading:
    - **From backswing to impact the two models score the same.** The downswing, where the small models were expected to differ most, is no worse.
-   - **Address and takeaway are worse with MediaPipe.** After a scene cut, MediaPipe gives single-frame wrist glitches that break the still period before the swing (Swing4's second swing: address 22 frames late).
-   - **Bias:** every threshold in step 3a was tuned on `yolo11m` sessions, so this comparison favours it.
+   - **Address and takeaway were worse with MediaPipe, until it was reset at scene cuts** (last column; `data/outputs/event_sessions_mp_cut/`, `event_eval/mediapipe_full_cut.json`). In VIDEO mode MediaPipe smooths landmarks and their visibility over time, and that ran across cuts. The lead wrist, hidden behind the trail hand at address in a down-the-line view, started the next swing at the last finish pose's visibility (0.84) and faded below the 0.3 cutoff over about 1 s, moving up to 0.18 body heights on the way. When it dropped out, the hands point (the mean of the valid wrists) stepped, and the address landed there (Swing4's second swing 22 frames late, Swing5's 28). A fresh landmarker gives that wrist about 0.04 from the first frame, as on each clip's first swing.
+   - **The fix:** Stage A resets every model at a scene cut (`SessionConfig.cut_reset_mean_diff`, default 5: the mean grey-thumbnail change measured 8.8–24.3 at the 5 cuts and at most 2.5 elsewhere). It found exactly the tracker's cuts on Swing1–5. `yolo11m` scores are unchanged, since it has no frame-to-frame state (`event_eval/yolo11m_cut.json`).
+   - **Bias:** every threshold in step 3a was tuned on `yolo11m` sessions, so this comparison favours it. Even so, MediaPipe with resets matches or beats it on every event except backswing (mean 1.8 vs 1.7 frames).
    - **Decision (owner, 2026-12-25): MediaPipe Full is the pose model.** It is Apache-2.0 (§9.4), more than twice as fast on CPU, swaps left and right half as often, and can run in the browser (step 12). `configs/session.example.yaml` uses it, and the runner's `--pose_weights` picks it for a `.task` file.
-   - **Next:** fix the address glitches with a short median filter on the wrists or a check for one-frame jumps, not with new event thresholds. Then re-check the event scores, since the thresholds were tuned on `yolo11m`.
 
    The comparison also found a segmentation bug, now fixed: `find_swings` used frame-to-frame hand speed, so lead-wrist jitter near the top split slow swings. It now uses hand speed over ±0.1 s (`SegmentationConfig.hand_speed_half_span_s`), the same measure as the downswing anchor. This fixes [#7](https://github.com/JulioLeonardi/TeeBot/issues/7) for `yolo11m` too, and stops MediaPipe missing Swing5's second swing (it had been split into 3 rejected windows). A regression test covers it.
 
@@ -158,7 +158,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 147 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 148 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -463,9 +463,9 @@ py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirement
 # one clip, legacy outputs + v2 npz
 .venv/Scripts/python.exe -m src.pipelines.score_video --video data/swing_videos/Swing4.mp4 \
     --yolo_weights data/models/YOLO/best.pt --pose_backend yolo --pose_weights yolo11m-pose.pt --phase_backend v2
-# a session (resumable, multi-swing)
+# a session (resumable, multi-swing); a .task pose file means MediaPipe (configs/session.example.yaml has the download link)
 .venv/Scripts/python.exe -m src.session.runner --video data/swing_videos/Swing4.mp4 --out out/swing4 \
-    --pose_weights yolo11m-pose.pt --club_weights data/models/YOLO/best.pt --device auto
+    --pose_weights data/models/mediapipe/pose_landmarker_full.task --club_weights data/models/YOLO/best.pt --device auto
 # a session with the two-stage club model: put this in club.yaml and pass --config club.yaml
 #   club: {kind: club_two_stage, weights: "data/models/club_runs/v8n_neg/best.pt|data/models/club_runs/kpt_atto_v1/best.pt"}
 # club model evaluation, every frame in order (box fallback on)

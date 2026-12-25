@@ -134,6 +134,33 @@ class TestSessionRun(SessionTestBase):
         m = process_video(video, self.out("small_motion"), _cfg(), resume=False)
         self.assertEqual(m["perf"]["stage_a"]["frames_dedup"], 0)
 
+    def test_scene_cut_resets_models_between_frames(self):
+        # MediaPipe's VIDEO mode carries landmarks (and wrist visibility) across a cut for ~1 s;
+        # the runner resets every model at a cut, after the frames before it are predicted.
+        import cv2
+        from tests.synthetic_session import encode
+        cut = 25
+        video = self.out("cut.mp4")
+        wr = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 360))
+        for i in range(50):
+            img = np.full((360, 640, 3), 200 if i >= cut else 90, np.uint8)   # new scene at the cut
+            img[:96, :160] = encode(i)                      # index for the stand-in model
+            wr.write(img)
+        wr.release()
+        resets = []
+
+        class Recording(SyntheticSwingModel):
+            def reset(self):
+                resets.append(SyntheticSwingModel.calls)
+
+        registry.register_kind("synthetic_reset", lambda spec: Recording(dataclasses.replace(spec, kind="synthetic")))
+        pose = dataclasses.replace(POSE, kind="synthetic_reset")
+        m = process_video(video, self.out("cut"), SessionConfig(pose=pose, batch_size=16), resume=False)
+        self.assertEqual(m["perf"]["stage_a"]["model_resets_at"], [cut])
+        self.assertEqual(resets, [0, cut])                  # start of video, then once all pre-cut frames ran
+        m = process_video(video, self.out("cut_off"), SessionConfig(pose=pose, cut_reset_mean_diff=0), resume=False)
+        self.assertEqual(m["perf"]["stage_a"]["model_resets_at"], [])
+
 
 class TestConfigAndSegmentation(unittest.TestCase):
     def test_yaml_overrides_and_unknown_keys(self):
