@@ -70,6 +70,23 @@ class TestEventsSynthetic(unittest.TestCase):
                 r = detect_events(to_seq(sw))
                 self.assertLessEqual(abs(r["events"]["impact"]["frame"] - sw["i_impact"]), 1)
 
+    def test_clubhead_junk_in_follow_through_does_not_move_impact(self):
+        # Real footage: the club detector finds the blurred club just after impact, and the
+        # keypoints jump about; their speed beats the downswing's (Swing1 and Swing5).
+        # Some jumps land back near the address position, where impact is searched for.
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                sw = make_swing(fps=30.0, noise_px=1.0)
+                head = sw["club"][:, 3:5].mean(axis=1)
+                peak_step = np.max(np.linalg.norm(np.diff(head, axis=0), axis=1))
+                addr = sw["club"][0].copy()
+                rng = np.random.default_rng(seed)
+                for k, i in enumerate(range(sw["i_impact"] + 5, sw["i_impact"] + 10)):
+                    jump = np.array([0.0, (-6, 0, 6, 12, 4)[k] * peak_step])
+                    sw["club"][i] = addr + jump + rng.normal(0, 0.05 * BH, 2)
+                r = detect_events(to_seq(sw))
+                self.assertLessEqual(abs(r["events"]["impact"]["frame"] - sw["i_impact"]), 1)
+
     def test_no_signal(self):
         sw = make_swing()
         sw["club"][:] = np.nan

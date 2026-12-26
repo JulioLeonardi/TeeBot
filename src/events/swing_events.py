@@ -60,7 +60,7 @@ class EventConfig:
     anchor_half_span_s: float = 0.1     # downswing anchor: downward hand speed over +-this span
     max_backswing_s: float = 3.0         # search window before the downswing peak
     club_top_before_hands: int = 2      # frames before the hands' top still searched for the club's top
-    impact_speed_frac: float = 0.5       # impact must be at >= this fraction of peak head speed
+    impact_speed_frac: float = 0.3       # impact must be at >= this fraction of peak head speed (the blurred head reads slow at impact)
     impact_after_peak_s: float = 0.15
     transition_down_speed_frac: float = 0.2   # downswing starts at this fraction of peak downward hand speed
     agreement_tau_s: float = 0.1         # floor of the club-vs-pose disagreement scale (s)
@@ -220,14 +220,6 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
     win_end = int(np.searchsorted(t, t[peak] + after, side="right"))
     cand = np.arange(top + 1, min(win_end, n))
     impact_club = impact_hands = None
-    if sig.head is not None and head_sp is not None and len(cand):
-        # Per-frame speed is jumpy at 30 fps around impact; require speed near the frame (+-2).
-        sp = _rolling_max(np.nan_to_num(head_sp), 2)
-        fast = cand[sp[cand] >= cfg.impact_speed_frac * np.max(sp[cand])]
-        if len(fast):
-            d = np.linalg.norm(sig.head[fast] - addr_pos, axis=1)
-            if np.isfinite(d).any():
-                impact_club = int(fast[np.nanargmin(d)])
     if sig.hands is not None and len(cand):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -235,6 +227,19 @@ def _detect_core(seq: SwingSeqV2, cfg: EventConfig, bh: float) -> Dict[str, obje
         d = np.linalg.norm(sig.hands[cand] - hands_addr, axis=1)
         if np.isfinite(d).any():
             impact_hands = int(cand[np.nanargmin(d)])
+    if sig.head is not None and head_sp is not None and len(cand):
+        # Per-frame speed is jumpy at 30 fps around impact; require speed near the frame (+-2).
+        sp = _rolling_max(np.nan_to_num(head_sp), 2)
+        # The reference speed is the downswing's (up to the hands' impact): the blurred
+        # follow-through can carry detections that jump about, whose speed would otherwise
+        # set the bar and exclude the real impact frames.
+        ref = cand[cand <= impact_hands] if impact_hands is not None else cand
+        ref_sp = np.max(np.nan_to_num(head_sp)[ref]) if impact_hands is not None else np.max(sp[cand])
+        fast = cand[sp[cand] >= cfg.impact_speed_frac * ref_sp]
+        if len(fast):
+            d = np.linalg.norm(sig.head[fast] - addr_pos, axis=1)
+            if np.isfinite(d).any():
+                impact_club = int(fast[np.nanargmin(d)])
     prelim_impact = impact_hands if impact_hands is not None else (impact_club if impact_club is not None else peak)
     # Hands and club legitimately differ a little (the club lags the hands at the top);
     # judge disagreement relative to this swing's own duration, so tempo and slow-motion

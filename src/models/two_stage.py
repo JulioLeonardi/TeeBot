@@ -1,10 +1,11 @@
 """
 Two-stage club model behind the common `KeypointModel` interface [CADDIE §3.2]:
-Stage 1 = Ultralytics YOLO box detector on the full frame (our choice; CADDIE uses RetinaNet),
+Stage 1 = box detector on the full frame: torchvision Faster R-CNN (`<detector>.pth`,
+src/models/club_box.py) or the earlier Ultralytics YOLO detector (`.pt`); CADDIE uses RetinaNet.
 Stage 2 = heatmap keypointer on a padded square crop (src/models/club_heatmap.py).
 
-ModelSpec("club_two_stage", "<detector.pt>|<heatmap.pt>", "roboflow_v9", ...): `conf`, `imgsz`
-and `half` apply to Stage 1; `fallback_frames` / `fallback_min_conf` set the box fallback. Keypoint confidences are the Stage 2 heatmap peaks.
+ModelSpec("club_two_stage", "<detector.pth|.pt>|<heatmap.pt>", "roboflow_v9", ...): `conf` applies
+to Stage 1, and `imgsz` and `half` to a YOLO Stage 1; `fallback_frames` / `fallback_min_conf` set the box fallback. Keypoint confidences are the Stage 2 heatmap peaks.
 
 Box fallback [CADDIE §3.3, box propagation between frames]: `predict` assumes its images are
 CONSECUTIVE video frames (as in the session runner). When Stage 1 misses, Stage 2 runs on a box
@@ -21,7 +22,7 @@ from typing import List, Optional
 import numpy as np
 
 from src.models.base import Detection, ModelSpec
-from src.models.yolo import construct_yolo, resolve_device
+from src.models.yolo import resolve_device
 
 SEP = "|"
 BOX_PER_KPT_EXTENT = 1.36   # median labelled box side / keypoint extent (long side), club_split_v1 train
@@ -35,7 +36,9 @@ class TwoStageClubModel:
         self.device = resolve_device(spec.device)
         self.half = bool(spec.half and self.device.startswith("cuda"))
         det_w, kpt_w = spec.weights.split(SEP)
-        self.detector = detector if detector is not None else construct_yolo(det_w)
+        if detector is None:
+            detector = _load_detector(det_w, self.device)
+        self.detector = detector if hasattr(detector, "best_boxes") else _YoloBoxes(detector, spec, self.half)
         self.keypointer = keypointer if keypointer is not None else load_heatmap_model(kpt_w, self.device)
         self.fallback_frames, self.fallback_min_conf = spec.fallback_frames, spec.fallback_min_conf
         self.reset()
@@ -48,9 +51,7 @@ class TwoStageClubModel:
     def predict(self, images: List[np.ndarray]) -> List[Optional[Detection]]:
         from src.models.club_heatmap import predict_crops
 
-        results = self.detector.predict(images, conf=self.spec.conf, imgsz=self.spec.imgsz, device=self.device,
-                                        quantize=16 if self.half else None, verbose=False, batch=len(images))
-        boxes = [_best_box(r) for r in results]
+        boxes = self.detector.best_boxes(images, self.spec.conf)
         items = [(img, b[0]) for img, b in zip(images, boxes) if b is not None]
         kpts = iter(predict_crops(self.keypointer, items, self.device))
         out: List[Optional[Detection]] = []
@@ -78,6 +79,29 @@ class TwoStageClubModel:
 
     def close(self) -> None:
         self.detector = self.keypointer = None
+
+
+def _load_detector(weights: str, device: str):
+    if weights.endswith(".pth"):
+        from src.models.club_box import ClubBoxDetector
+
+        return ClubBoxDetector(weights, device)
+    from src.models.yolo import construct_yolo
+
+    return construct_yolo(weights)
+
+
+class _YoloBoxes:
+    """Ultralytics detector behind `best_boxes` (the earlier Stage 1)."""
+
+    def __init__(self, yolo, spec: ModelSpec, half: bool):
+        self.yolo, self.spec, self.half = yolo, spec, half
+
+    def best_boxes(self, images: List[np.ndarray], conf: float):
+        device = resolve_device(self.spec.device)
+        results = self.yolo.predict(images, conf=conf, imgsz=self.spec.imgsz, device=device,
+                                    quantize=16 if self.half else None, verbose=False, batch=len(images))
+        return [_best_box(r) for r in results]
 
 
 def _kpt_box(xy: np.ndarray) -> np.ndarray:

@@ -32,14 +32,22 @@ POSE_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
             "pose_landmarker_full/float16/latest/pose_landmarker_full.task")
 POSE_WEIGHTS = "/app/weights/pose_landmarker_full.task"
 # Club: two-stage model (box detector | heatmap keypointer) from the private Volume, never the image.
-CLUB_WEIGHTS = "/data/runs/club/v8n_neg/weights/best.pt|/data/runs/club/kpt_atto_v1/best.pt"
+# Stage 1 is torchvision Faster R-CNN (BSD-3 code, scripts/train_club_detector.py), not YOLO.
+CLUB_WEIGHTS = "/data/runs/club/frcnn_v2_neg/best.pth|/data/runs/club/kpt_atto_v1/best.pt"
+CLUB_CONF = 0.2   # box score threshold, chosen on Swing3 + negatives (HANDOFF §3)
+# The app no longer uses Ultralytics (AGPL-3.0), so it is left out of the image; the
+# pins stay in requirements.txt, which training and benchmarks still install whole. Read only
+# where the image is built: containers import this module too, without requirements.txt.
+APP_REQUIREMENTS = [line.strip() for line in Path(__file__).with_name("requirements.txt").read_text().splitlines()
+                    if line.strip() and not line.startswith("#") and not line.startswith("ultralytics")
+                    ] if modal.is_local() else []
 
 data_vol = modal.Volume.from_name("teebot-data")
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install(["libgl1", "libglib2.0-0", "libegl1", "libgles2"])   # EGL/GLES: MediaPipe Tasks on Linux
-    .pip_install_from_requirements("requirements.txt")
+    .pip_install(APP_REQUIREMENTS)
     .run_commands(f"mkdir -p /app/weights && python -c \"import urllib.request; urllib.request.urlretrieve('{POSE_URL}', '{POSE_WEIGHTS}')\"")
     .env({"PYTHONPATH": "/app"})
     .add_local_dir("src", remote_path="/app/src")
@@ -84,7 +92,7 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
 
             cfg = SessionConfig(
                 pose=ModelSpec("mediapipe", POSE_WEIGHTS, "mediapipe33", conf=0.5),
-                club=ModelSpec("club_two_stage", CLUB_WEIGHTS, "roboflow_v9", device="cuda:0"),
+                club=ModelSpec("club_two_stage", CLUB_WEIGHTS, "roboflow_v9", device="cuda:0", conf=CLUB_CONF),
             )
             result = analyze_video(str(video_path), str(tmp / "session"), cfg)
 
