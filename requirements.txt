@@ -19,3 +19,5 @@ safetensors==0.8.0
 # Pose model (src/models/mediapipe_pose.py, Tasks API). The legacy src/detect/pose_mediapipe.py
 # still uses the removed mp.solutions API and crashes (issue #1).
 mediapipe==1.4.0
+# Coaching text (src/feedback/coaching_text.py, Claude Haiku 5.5)
+anthropic==2.25.0

@@ -353,6 +353,9 @@
       font-size: 0.9rem;
       padding: 1rem 0;
     }
+
+    .coaching { margin-bottom: 1rem; line-height: 1.5; }
+    .coaching-note { color: var(--muted); font-size: 0.8rem; margin-top: 0.4rem; }
   </style>
 </head>
 <body>
@@ -385,6 +388,7 @@
     <div class="about">
       <p><strong>What it is:</strong> estimates from one camera in 2D: body and club positions, swing events and a few measurements, each with its caveats. It works best filmed down the line (from behind, looking at the target). It is not a substitute for a coach.</p>
       <p><strong>Your video:</strong> uploaded only to be analysed. TeeBot doesn't save it; our compute provider (Modal) keeps function inputs for up to 7 days, then deletes them. The analysis is deleted after 24 hours. Playback on this page uses the copy on your device.</p>
+      <p><strong>Written summary:</strong> the measurements (numbers only, never the video) are sent to Anthropic's API, where Claude Haiku writes the plain-language summary. Anthropic handles them under its API data policy.</p>
       <p><strong>Limits:</strong> 5 analyses per day per connection, and a daily limit for the whole demo.</p>
     </div>
   </section>
@@ -612,7 +616,7 @@
       eventChips.appendChild(chip(e[0].toUpperCase() + e.slice(1), () => seekFrame(swing.events[e].frame_idx)));
     });
 
-    renderCues(swing.cues);
+    renderCues(swing.cues, swing.coaching);
     renderMetrics(swing.metrics);
     const ul = notMeasured.querySelector('ul');
     ul.innerHTML = '';
@@ -625,8 +629,17 @@
     seekFrame(swing.events.address ? swing.events.address.frame_idx : swing.frames[0]);
   }
 
-  function renderCues(cues) {
+  function renderCues(cues, coaching) {
     cueCards.innerHTML = '';
+    if (coaching && coaching.text) {
+      const box = document.createElement('div');
+      box.className = 'coaching';
+      box.appendChild(text('p', '', coaching.text));
+      box.appendChild(text('p', 'coaching-note',
+        'Written by Claude Haiku from the measurements below, which are the source. It can be wrong.'));
+      cueCards.appendChild(box);
+      if (!cues.length) return;
+    }
     if (!cues.length) {
       cueCards.innerHTML = '<p class="no-cues">No cues flagged for this swing. The measurements are below.</p>';
       return;
