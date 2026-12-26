@@ -94,6 +94,25 @@ class TestTwoStageAdapter(unittest.TestCase):
         self.assertNotIn("half", det.kwargs)
         self.assertIsNone(det.kwargs["quantize"])
 
+    def test_torchvision_style_detector_and_its_best_box(self):
+        from src.models.club_box import _best
+
+        out = {"boxes": torch.tensor([[10.0, 20.0, 50.0, 100.0], [280.0, 270.0, 320.0, 330.0]]),
+               "scores": torch.tensor([0.4, 0.95])}
+        self.assertEqual(_best(out, 0.5), ((300.0, 300.0, 40.0, 60.0), 0.949999988079071))
+        self.assertIsNone(_best(out, 0.96))
+        self.assertIsNone(_best({"boxes": torch.zeros((0, 4)), "scores": torch.zeros(0)}, 0.1))
+
+        class BoxesDetector:                      # src.models.club_box.ClubBoxDetector interface
+            def best_boxes(self, images, conf):
+                return [_best(out, conf), None]
+
+        m = TwoStageClubModel(ModelSpec("club_two_stage", "d.pth|k.pt", "roboflow_v9", device="cpu", fallback_frames=0),
+                              detector=BoxesDetector(), keypointer=FakeKeypointer())
+        res = m.predict([np.zeros((480, 640, 3), np.uint8)] * 2)
+        np.testing.assert_allclose(res[0].xy, [[300, 300]] * 3, atol=1e-3)
+        self.assertIsNone(res[1])
+
     def _model(self, boxes_per_frame, **kw):
         class SeqDetector:
             def predict(self, images, **kwargs):

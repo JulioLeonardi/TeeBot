@@ -19,6 +19,12 @@ Two-stage club model [CADDIE §3.2]:
     modal run --detach modal_train.py::main --name det_v11n_neg --model yolo11n.pt --split club_split_v1_neg
     # Stage 2 heatmap keypointer, then the full two-stage evaluation with that detector
     modal run --detach modal_train.py::heatmap --name kpt_atto_v1 --det-run det_v11n_neg
+
+Stage 1 without Ultralytics (torchvision Faster R-CNN, BSD; HANDOFF §9.4), scored as a two-stage model
+with an existing Stage 2 at several detector confidence thresholds:
+    modal run --detach modal_train.py::detector --name frcnn_v2_neg --split club_split_v2_neg
+    # rescore an existing run at other thresholds (no training)
+    modal run modal_train.py::rescore --name frcnn_v2_neg --confs 0.1,0.2
 """
 
 import json
@@ -61,18 +67,21 @@ def _workdir(split: str, boxes_only: bool) -> Path:
     return work
 
 
-def _eval_club(weights: str, work: Path, run_dir: Path, imgsz: int, kind: str = "yolo") -> dict:
+def _eval_club(weights: str, work: Path, run_dir: Path, imgsz: int, kind: str = "yolo",
+               conf: float = 0.15, sequential: bool = False, tag: str = "") -> dict:
     import subprocess
     import sys
 
     res = {}
     for s in ("test", "valid"):
-        out = run_dir / f"eval_{s}.json"
+        out = run_dir / f"eval_{s}{tag}.json"
         cmd = [sys.executable, "/app/scripts/eval_club.py", "--kind", kind, "--weights", weights,
                "--split_dir", str(work), "--split", s, "--videos", "/data/swing_videos",
-               "--device", "cuda:0", "--imgsz", str(imgsz), "--out", str(out)]
+               "--device", "cuda:0", "--imgsz", str(imgsz), "--conf", str(conf), "--out", str(out)]
         if s == "test":
             cmd += ["--negatives", NEGATIVE_VIDEO]
+            if sequential:
+                cmd += ["--sequential"]
         subprocess.run(cmd, check=True)
         res[f"eval_{s}"] = json.loads(out.read_text())
     return res
@@ -155,10 +164,59 @@ def train_heatmap(name: str, split: str, det_run: str, epochs: int, seed: int, i
     return results
 
 
+@app.function(**GPU_FN)
+def train_detector(name: str, split: str, kpt_run: str, epochs: int, seed: int, confs: str) -> dict:
+    import shutil
+    import subprocess
+    import sys
+
+    run_dir = Path("/data/runs/club") / name
+    if run_dir.exists():
+        raise ValueError(f"{run_dir} already exists; pick another --name")
+    work = _workdir(split, boxes_only=False)
+    tmp = Path("/tmp/detector")
+    subprocess.run([sys.executable, "/app/scripts/train_club_detector.py", "--split_dir", str(work), "--out", str(tmp),
+                    "--epochs", str(epochs), "--seed", str(seed), "--workers", "8", "--device", "cuda:0"], check=True)
+    shutil.copytree(tmp, run_dir)
+    data_vol.commit()
+    results = {"name": name, "split": split, "kpt_run": kpt_run, "epochs": epochs, "seed": seed,
+               "detector_history": json.loads((run_dir / "history.json").read_text()), "by_conf": {}}
+    weights = f"{run_dir / 'best.pth'}|/data/runs/club/{kpt_run}/best.pt"
+    for c in (float(x) for x in confs.split(",")):
+        results["by_conf"][str(c)] = _eval_club(weights, work, run_dir, 640, kind="club_two_stage", conf=c,
+                                                sequential=True, tag=f"_conf{c}")
+    (run_dir / "eval_two_stage.json").write_text(json.dumps(results, indent=2))
+    data_vol.commit()
+    return results
+
+
+@app.function(**GPU_FN)
+def rescore_detector(name: str, split: str, kpt_run: str, confs: str) -> dict:
+    run_dir = Path("/data/runs/club") / name
+    work = _workdir(split, boxes_only=False)
+    weights = f"{run_dir / 'best.pth'}|/data/runs/club/{kpt_run}/best.pt"
+    results = {"name": name, "split": split, "kpt_run": kpt_run,
+               "detector_history": json.loads((run_dir / "history.json").read_text()), "by_conf": {}}
+    for c in (float(x) for x in confs.split(",")):
+        results["by_conf"][str(c)] = _eval_club(weights, work, run_dir, 640, kind="club_two_stage", conf=c,
+                                                sequential=True, tag=f"_conf{c}")
+    data_vol.commit()
+    return results
+
+
 def _save_and_print(name: str, r: dict) -> None:
     local = Path("data/outputs/club_train")
     local.mkdir(parents=True, exist_ok=True)
     (local / f"{name}.json").write_text(json.dumps(r, indent=2))
+    if "by_conf" in r:
+        local.joinpath(f"{name}.json").write_text(json.dumps(r, indent=2))
+        print(f"{name}: best valid", r["detector_history"]["best_valid_ap50"])
+        for c, e in r["by_conf"].items():
+            t, v = e["eval_test"], e["eval_valid"]["overall"]
+            print(f"conf {c}: test det {t['overall']['detection_rate']:.3f} PCK@0.1shaft {t['overall']['all']['pck_shaft']['0.1']:.3f} "
+                  f"median {t['overall']['all']['median_err_px']} FP/1000 {t['negatives']['fp_per_1000']:.1f} | "
+                  f"valid det {v['detection_rate']:.3f} PCK@0.1shaft {v['all']['pck_shaft']['0.1']:.3f}")
+        return
     if "box_test" in r:
         for s in ("box_val", "box_test"):
             print(f"{name} {s}: " + ", ".join(f"{k} {v:.3f}" for k, v in r[s].items()))
@@ -180,3 +238,14 @@ def main(name: str, model: str = "yolov8n-pose.pt", split: str = "club_split_v1"
 def heatmap(name: str, det_run: str, split: str = "club_split_v1", epochs: int = 120, seed: int = 0,
             imgsz: int = 640, gpu: str = "T4"):
     _save_and_print(name, train_heatmap.with_options(gpu=gpu).remote(name, split, det_run, epochs, seed, imgsz))
+
+
+@app.local_entrypoint()
+def detector(name: str, split: str = "club_split_v2_neg", kpt_run: str = "kpt_atto_v1", epochs: int = 40,
+             seed: int = 0, confs: str = "0.3,0.5,0.7,0.9", gpu: str = "T4"):
+    _save_and_print(name, train_detector.with_options(gpu=gpu).remote(name, split, kpt_run, epochs, seed, confs))
+
+
+@app.local_entrypoint()
+def rescore(name: str, confs: str, split: str = "club_split_v2_neg", kpt_run: str = "kpt_atto_v1", gpu: str = "T4"):
+    _save_and_print(f"{name}_rescore", rescore_detector.with_options(gpu=gpu).remote(name, split, kpt_run, confs))

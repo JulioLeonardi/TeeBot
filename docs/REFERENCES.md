@@ -19,6 +19,7 @@ Used so far:
 - Stage 2 network and loss: ConvNeXtV2-Atto + FPN, refinement head to 180×180, sigmoid heatmaps + offsets, argmax + offset decoding (Eq. 3), MSE (σ=3) + 0.1·L1 loss (Eq. 4) (§3.2.2) → `src/models/club_heatmap.py`
 - Regularization values (drop path 0.4, backbone lr 0.05×, weight decay 0.08, batch 8). These are their *Stage 1* settings (§3.2.1), reused for our Stage 2 → `scripts/train_club_heatmap.py`
 - Crop must keep the grip inside (§4.2) → crop padding and jitter rule in `scripts/train_club_heatmap.py`
+- Stage 1 as a CNN box detector (§3.2.1; theirs is RetinaNet, ours torchvision Faster R-CNN MobileNetV3-FPN, chosen for its licence and size) → `src/models/club_box.py`
 - Box propagation between frames when the detector misses (§3.3): we use a constant-velocity box from the previous frames' Stage 2 keypoints, accepted only if the heatmap peaks are confident (our simplification of their Kalman + EMA box) → `src/models/two_stage.py`
 - Their PCK@5 is in 360×360 crop space at 200–300 fps, so ours is reported in full-image pixels and shaft-relative instead (§3.1, §4) → `src/analysis/club_eval.py`, HANDOFF §3
 

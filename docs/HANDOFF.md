@@ -18,7 +18,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 ### A. Foundation
 
 1. **Merge [PR #8](https://github.com/JulioLeonardi/TeeBot/pull/8).** Owner.
-2. **Choose how the demo is licensed (§9.4).** Owner. The public repo has no licence file, and the choice affects whether the trained weights can stay private. Settle it before step 6 redeploys the app.
+2. ✅ **Licence: Apache-2.0** (owner decision, 2026-12-25). `LICENSE` covers the code; weights, data and clips stay private and keep their own terms, listed in the README. Possible because Ultralytics is out of the app (steps 4 and 15, §9.4 option B).
 3. ✅ **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
    - ✅ The labelling sheet (`scripts/build_event_label_sheet.py`) and scorer (`scripts/eval_events.py`) are built. Commands are in §8.
    - ✅ Labels done (2026-12-25): 10 swings on Swing1–5, in `data/annotated_frames/event_labels.json` (git-ignored).
@@ -104,12 +104,15 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 ### B. Ship the demo
 
 5. ✅ **Web app switched to the session runner** (2026-12-25; not redeployed, that is step 6).
-   - `modal_app.analyze_swing` runs `src.app.result.analyze_video`: the session runner with MediaPipe Full (the `.task` file is downloaded at image build) and `club_two_stage` weights from the private Volume (`/data/runs/club/v8n_neg/weights/best.pt|/data/runs/club/kpt_atto_v1/best.pt`). The result JSON (`teebot.app_result.v1`: per-frame keypoints with measured/estimated state, events, measurements with caveats, cues) goes to `/results/<job>.json`, served at `/result/<job>`.
+   - `modal_app.analyze_swing` runs `src.app.result.analyze_video`: the session runner with MediaPipe Full (the `.task` file is downloaded at image build) and `club_two_stage` weights from the private Volume (since step 15: `/data/runs/club/frcnn_v2_neg/best.pth|/data/runs/club/kpt_atto_v1/best.pt`, box threshold 0.2; the image no longer installs Ultralytics). The result JSON (`teebot.app_result.v1`: per-frame keypoints with measured/estimated state, events, measurements with caveats, cues) goes to `/results/<job>.json`, served at `/result/<job>`.
    - `web/index.html` plays the user's own file and draws the skeleton, club and current event on a canvas, with jump-to-event buttons, a tab per swing, cues, every measurement with its reliability and caveat, and the "not measured" list. The server-side render, ffmpeg step, anomaly model and `data/models` in the image are gone.
    - **Cues** (`src/feedback/cues_v2.py`): only the two whose quantity is unchanged from v1, with v1's thresholds and texts: tempo balance (backswing/downswing ratio) and tracking quality (measured fraction of the swing's body points). No new thresholds (#2). None fire on Swing1–5, so the measurements carry the result.
    - **Checked:** a temporary Modal run on Swing4 (T4, 46 s including a cold start) gave the same events as the local CPU run; headless Chrome against a local stand-in server passed 14 checks (upload, tabs, event buttons land on the right frame, overlay drawn and aligned, no overflow). The Modal run found that MediaPipe needs `libegl1` and `libgles2` in the image.
    - **Limits:** the browser must be able to play the user's file (HEVC `.mov` from iPhones may not play outside Safari; the page says so and still shows the analysis). The overlay is hidden if the browser shows the video in a different orientation from the server's decode. `score_video` and the v1 feedback stay until Phase 9 (step 20).
-6. **Make it safe to be public, then redeploy.** The controls are listed in §9.5. Redeploy needs your OK. Afterwards, check one clip end to end.
+6. **Make it safe to be public, then redeploy.** Redeploy needs your OK. Afterwards, check one clip end to end.
+   - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function; the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
+   - Checked with a temporary Modal app (not the deployed one): a 51 MB upload gets 413, a non-video gets the friendly error, Swing4 completes, and the job status no longer exposes its timestamp. `cleanup` was not run against the live storage; its first run after the deploy will delete the 7 legacy overlay videos (13.8 MB, all older than 24 h) on the `teebot-results` Volume.
+   - **Owner, before the redeploy:** ✅ Modal limits are set (audit log: $5 net spend limit, 2026-12-18; $35 cycle budget, 2026-12-25). ✅ Licence settled (step 2). For step 7, a Claude API spend limit.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
 9. **Launch polish.** A sample swing that works without uploading, a shareable result, and a README with a demo link, architecture diagram and measured numbers.
@@ -123,10 +126,9 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 ### D. Better club model
 
 13. **Fair false-positive number.** Owner: record 2–5 min of footage with no club from a **second location** (range, backyard). The current 2.0 / 1000 comes from the same trail the negatives were mined from (§3.3).
-14. **Stop stretching images.** Owner: re-export the Roboflow dataset with letterbox or no resize (§4 item 2). Then rebuild the split with `scripts/make_club_split.py`. Do this before the two retrains below.
-15. **Stage 1 recall (Modal).** With the fallback, the club is found in 0.81 of Swing3 frames, still the main limit (§3.4–3.5).
-    - Train a larger box detector on `club_split_v1_neg`, plus negatives from step 13. Prefer YOLOX-Nano/Tiny (Apache-2.0) over YOLO11s, so the work also counts towards §10.
-    - Accept only if Swing3 detection rises **and** false positives stay ≤ about 2 / 1000 on both locations.
+14. ✅ **Stop stretching images** (2026-12-25). The owner exported Roboflow v10 at native 1920×1080 (759 images, no augmentation). `scripts/map_frame_sources.py` matched each frame to its source video (min correlation 0.9998), giving `club_split_v2` / `club_split_v2_neg`: the same valid (Comp-2) and test (Swing3) frames as v1, and 451 training frames (§3.6).
+15. ✅ **Stage 1 replaced** (2026-12-25, §3.6). torchvision Faster R-CNN (MobileNetV3-Large FPN, BSD-3 code), trained on `club_split_v2_neg` with `scripts/train_club_detector.py`. On Swing3 with the fallback, detected 0.81 → 0.90 and PCK@0.1·shaft 0.76 → 0.81, with 0.4 false positives / 1000 (was 2.0). The web app uses it, and no longer needs Ultralytics.
+    - Still open: false positives from a second location (step 13); the current number comes from the clip the negatives were mined from, so it is optimistic.
 16. **Stage 2 training (Modal).** It peaked at epoch 14 of 120 (§3.4).
     - Retrain for about 30 epochs, or with stronger augmentation. Run 3 seeds of the best recipe, so differences of about 0.03 can be told from noise.
     - Try a 256 px crop (Stage 2 is the slowest club stage on CPU) and a backbone whose weights allow commercial use (§10).
@@ -158,7 +160,7 @@ Optional:
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
 | 9 Remove superseded code | ⏳ open: do last | §6 |
 
-There are 152 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 159 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
 **Two pipelines exist side by side:**
 - **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
@@ -370,6 +372,46 @@ At conf ≥ 0.3, a fallback of 10 or 15 frames gives the same numbers as 5, beca
 - CADDIE's 88.5% PCK@5 is in 360×360 crop space at 200–300 fps, so it isn't comparable [CADDIE §3.1, §4].
 - Report false positives per 1000 frames on footage with no club in it.
 
+### 3.6 Stage 1 without Ultralytics: `frcnn_v2_neg` (Modal T4, measured 2026-12-25)
+
+**Why:** Ultralytics is AGPL-3.0, including models trained with it (§9.4). This replaces the YOLO box detector with permissively licensed code, so the app can keep its weights private.
+
+**Data:** Roboflow v10 at native 1920×1080, no resize and no augmentation. `scripts/map_frame_sources.py` maps each `frame_NNNN` image to its video by correlating it with frame NNNN of each candidate clip (539 mapped, min correlation 0.9998, min margin 0.15; it stops if any match is weak). `club_split_v2_neg` keeps v1's valid (Comp-2, 114) and test (Swing3, 194) frames, has 451 training frames (Comp-1 106, Swing1 199, Swing2 146) and the 120 negatives of `negatives_v1`.
+
+**Model:** `src/models/club_box.py`, torchvision `fasterrcnn_mobilenet_v3_large_fpn` fine-tuned from its COCO weights, one class, images resized to 576–1024 px. `scripts/train_club_detector.py`: 40 epochs, SGD with warmup and cosine decay, AMP; box-keeping crops (zoom 1–1.7×), flips, colour and motion blur. Checkpoint chosen by valid AP50 (0.923 at epoch 8; later epochs 0.85–0.87). About 22 s per epoch on a T4.
+
+Two-stage with `kpt_atto_v1`, Swing3 test, every frame in order with the fallback (§3.5); false positives on the nature clip:
+
+| Stage 1 | Box threshold | Detected | PCK@5 px | PCK@10 px | PCK@0.1·shaft | Median error | False positives / 1000 |
+|---|---|---|---|---|---|---|---|
+| `v8n_neg` (before) | 0.15 | 0.81 | 0.64 | 0.73 | 0.76 | 2.8 px | 2.0 |
+| `frcnn_v2_neg` | 0.1 | 0.93 | 0.68 | 0.79 | 0.83 | 2.9 px | 1.3 |
+| **`frcnn_v2_neg` (default)** | **0.2** | **0.90** | **0.66** | **0.78** | **0.81** | **2.7 px** | **0.4** |
+| `frcnn_v2_neg` | 0.3 | 0.87 | 0.66 | 0.76 | 0.80 | 2.7 px | 0.0 |
+| `frcnn_v2_neg` | 0.5 | 0.84 | 0.65 | 0.75 | 0.79 | 2.6 px | 0.0 |
+
+**Reading:**
+- At 0.2 the detector finds the club in 9 more Swing3 frames per 100 and is more accurate, with fewer false positives. 0.2 rather than 0.1 because the false-positive clip is the one the training negatives came from, so those numbers are optimistic (step 13).
+- **Same data, YOLO** (`v8n_v2_neg`, single stage, conf 0.15): detected 0.79, PCK@0.1·shaft 0.61, but 46 false positives / 1000. The new data alone doesn't explain the gain.
+- **Speed:** Stage 1 is slower on CPU, 178 ms per frame vs 32 ms for `v8n_neg`. That matters for steps 10–12, not for the T4 app.
+- **Swing events** (session runner, MediaPipe Full, CPU, scored on the step 3 labels, 10 of 10 swings found), median / mean error in frames:
+
+  | Event | `v8n_neg` | `frcnn_v2_neg` at 0.2 |
+  |---|---|---|
+  | address | 0 / 0.1 | 0 / 0.1 |
+  | takeaway | 1.5 / 2.4 | 1.5 / 2.2 |
+  | backswing | 1.5 / 1.8 | 1.5 / 1.8 |
+  | top | 3 / 4.9 | 3 / 4.3 |
+  | downswing | 2 / 1.9 | 2 / 1.9 |
+  | impact | 0 / 0.4 | 0 / 0.6 |
+  | finish | 32 / 38.7 | 36 / 40.5 |
+
+  Both columns include the impact fix below. Finish is the held-finish rule's known weakness (step 3).
+- **Event fix found on the way:** in blurred frames the new detector sometimes returns a clubhead that jumps by 100+ px per frame. Impact had to be "near peak clubhead speed", so those jumps raised the bar and pushed out the real impact frames (Swing1 swing 1: frame 120 instead of 108). Now the reference speed is measured only up to the hands' impact, and `impact_speed_frac` is 0.3 instead of 0.5 (the blurred head reads slow at impact). With the old detector, impact error goes from median 0.5 / mean 1.4 to 0 / 0.4 frames (max 6 → 2); other events don't move.
+- **Caveats:** one seed; one test clip; the epoch-8 checkpoint was selected on Comp-2, so Comp-2 numbers are slightly optimistic.
+
+Weights: `/data/runs/club/frcnn_v2_neg/` on the Volume, local copy in `data/models/club_runs/frcnn_v2_neg/`. Results: `data/outputs/club_train/frcnn_v2_neg*.json`, `v8n_v2_neg.json`; event scores in `data/outputs/event_eval/`.
+
 ---
 
 ## 4. Phase 4 on Modal: club detection
@@ -449,6 +491,8 @@ Then switch `score_video` to the session runner (Modal already uses it, §0 step
 - **Weights and data stay private** (git-ignored); the repo is public.
 - **Pose model (2026-12-25):** MediaPipe Pose Landmarker Full, not `yolo11m-pose` (§0 step 4).
 - **Finish event (2026-12-25):** the first frame of the held finish pose (follow-through complete, hands high, facing the target; some sway allowed), not the first fully still frame.
+- **Licence (2026-12-25):** **Apache-2.0** for the code (`LICENSE`). Weights and data are not covered.
+- **Club Stage 1 (2026-12-25):** torchvision Faster R-CNN `frcnn_v2_neg` at box threshold 0.2, not YOLO (§3.6).
 - **Product (2026-12-19):** a **free portfolio demo** for now. The owner will absorb modest API and GPU costs. A paid version is only a possibility; §10 lists what it would require.
 
 ---
@@ -467,7 +511,7 @@ py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirement
 .venv/Scripts/python.exe -m src.session.runner --video data/swing_videos/Swing4.mp4 --out out/swing4 \
     --pose_weights data/models/mediapipe/pose_landmarker_full.task --club_weights data/models/YOLO/best.pt --device auto
 # a session with the two-stage club model: put this in club.yaml and pass --config club.yaml
-#   club: {kind: club_two_stage, weights: "data/models/club_runs/v8n_neg/best.pt|data/models/club_runs/kpt_atto_v1/best.pt"}
+#   club: {kind: club_two_stage, weights: "data/models/club_runs/frcnn_v2_neg/best.pth|data/models/club_runs/kpt_atto_v1/best.pt", conf: 0.2}
 # club model evaluation, every frame in order (box fallback on)
 .venv/Scripts/python.exe scripts/eval_club.py --kind club_two_stage --weights "<det.pt>|<heatmap.pt>" \
     --split_dir data/annotated_frames/club_split_v1 --split test --videos data/swing_videos --sequential \
@@ -479,6 +523,8 @@ py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirement
 # Modal: training and benchmarks (see the docstrings in modal_train.py / modal_bench.py)
 #   modal run --detach modal_train.py::main --name <run> --model yolo11n.pt --split club_split_v1_neg
 #   modal run --detach modal_train.py::heatmap --name <run> --det-run <detector run>
+#   modal run --detach modal_train.py::detector --name frcnn_v2_neg --split club_split_v2_neg   # Stage 1, then two-stage eval per threshold
+#   modal run modal_train.py::rescore --name frcnn_v2_neg --confs 0.1,0.2                        # more thresholds, no training
 # pipeline benchmark without weights (stand-in model)
 .venv/Scripts/python.exe scripts/bench_session.py --minutes 60 --out out/bench
 ```
@@ -535,7 +581,7 @@ py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirement
 
 This is a reading of the published licences, not legal advice.
 
-- **Ultralytics YOLO is AGPL-3.0**, and Ultralytics says that covers models trained with it. It affects pose (`yolo11m-pose`) and Stage 1 (`v8n_neg`).
+- **Ultralytics YOLO is AGPL-3.0**, and Ultralytics says that covers models trained with it. It affected pose (`yolo11m-pose`) and Stage 1 (`v8n_neg`). **Both are replaced in the app code** (MediaPipe since step 4, Faster R-CNN since step 15), and the app image no longer installs `ultralytics`. Training scripts for the old YOLO runs still use it; they are not part of the app.
 - **The Stage 2 backbone weights** (`convnextv2_atto.fcmae_ft_in1k`) are **CC-BY-NC 4.0**: non-commercial only. `kpt_atto_v1` was fine-tuned from them.
 
 | Option | What it means | Catch |
@@ -543,17 +589,19 @@ This is a reading of the published licences, not legal advice.
 | **A. Open-source the app under AGPL-3.0** | Add a `LICENSE` file and link the source from the app | On Ultralytics' reading, the trained YOLO weights are covered too, which conflicts with keeping weights private. Combining AGPL code with non-commercial weights is also unclear |
 | **B. Replace YOLO first** | MediaPipe for pose and YOLOX for Stage 1 (both Apache-2.0) | Delays launch by one detector retrain. Weights can stay private, and half of §10 is done |
 
-**Recommendation: B**, because the weights are meant to stay private (§7). Do steps 4 and 15 before step 6. If MediaPipe fails the step 4 comparison, use another permissively licensed pose model. Choose A only if you're willing to publish the YOLO-trained weights.
+**Chosen: B, then Apache-2.0 for the code** (2026-12-25; step 2). Original recommendation: B, because the weights are meant to stay private (§7). Do steps 4 and 15 before step 6. If MediaPipe fails the step 4 comparison, use another permissively licensed pose model. Choose A only if you're willing to publish the YOLO-trained weights.
 
 Either way, credit the Roboflow dataset (CC BY 4.0) and CADDIE in the app or README.
 
 ### 9.5 Controls before going public
 
-- **Global daily cap** on analyses, plus a Modal spend limit and a Claude API spend limit. The per-IP limit of 5 per day reads the `x-forwarded-for` header, which clients may be able to fake.
-- **Limit clip length and resolution** as well as file size (50 MB today).
-- **Delete uploads and results** on a schedule. Nothing removes files from the `teebot-results` Volume today. Say in the app what is stored and for how long.
-- **Generic error messages.** The app currently returns raw exception text to the user.
-- **Say what it can't do:** single-camera 2D estimates, best from down-the-line, not a substitute for a coach.
+In code since 2026-12-25 (§0 step 6); live after the redeploy:
+- ✅ **Global daily cap** (60 analyses, about Modal's $30/month credit at ~1 cent each) and **per-IP cap** (5). The IP is `request.client.host`: Modal gives the caller's real address there and drops any `X-Forwarded-For` header (checked 2026-12-25), so clients can't fake it. The counters are read-then-write, so a burst can overshoot a cap by a few.
+- ✅ **Clip length and resolution limits** (30 s, 1,800 frames, 4K) as well as file size (50 MB).
+- ✅ **Results and job records deleted after 24 hours** by an hourly function. The upload itself is never saved by the app, but Modal keeps function inputs and outputs for up to 7 days ([Modal security](https://modal.com/docs/guide/security), "Data retention"); the page says so.
+- ✅ **Generic error messages**; problems with the upload itself get a specific, safe message.
+- ✅ **Says what it can't do:** single-camera 2D estimates, best from down-the-line, not a substitute for a coach.
+- **Owner:** a Modal workspace spend limit, and a Claude API spend limit once step 7 adds coaching text. These are dashboard settings, not code.
 
 ### 9.6 What to measure for the resume
 
@@ -570,9 +618,9 @@ Nothing here is needed for the free demo. **All of §10.1 must be done before ta
 | Component | Today | Needed for premium |
 |---|---|---|
 | Pose | MediaPipe Full, Apache-2.0 (in the web app code since step 5; the deployed app still runs `yolo11m-pose`, AGPL-3.0, until the step 6 redeploy) | Done once step 6 redeploys |
-| Club Stage 1 | `v8n_neg`, trained with Ultralytics | YOLOX-Nano/Tiny (Apache-2.0) retrained from scratch or from its own weights, or an Enterprise licence |
+| Club Stage 1 | `frcnn_v2_neg`: torchvision Faster R-CNN (BSD-3 code), fine-tuned from torchvision's COCO weights (since step 15; the deployed app still runs `v8n_neg` until the redeploy) | Check the terms of the COCO-pretrained weights (COCO images are Flickr photos under various licences; the backbone was ImageNet-pretrained), or retrain from weights with clear commercial terms |
 | Club Stage 2 | Fine-tuned from CC-BY-NC weights | **Retrain** from a backbone whose *weights* allow commercial use. Fine-tuning `kpt_atto_v1` further does not remove the restriction |
-| `ultralytics` package | Imported by the pipeline | Remove it from the deployed code and image, unless licensed |
+| `ultralytics` package | Not in the app image since step 15 (`modal_app.APP_REQUIREMENTS`); still imported lazily by `src/models/yolo.py` and the old training scripts | Done for the app; remove the YOLO code paths at step 20 |
 | Roboflow club data | CC BY 4.0 | Commercial use allowed with credit. Confirm the uploaded images were the uploader's to license |
 | Negative videos, swing clips | Source and permissions not recorded here | Record the source and permission of each, or replace with your own footage |
 | User uploads | – | Separate, explicit consent before training on them |
