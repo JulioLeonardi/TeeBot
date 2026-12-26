@@ -10,8 +10,8 @@ Differences from v1 (`src.dataio.schema.SwingSeq`):
   source video frame index (slices are not re-zeroed).
 - Club box confidence is kept.
 
-`from_v1` / `to_v1` convert to and from the v1 SwingSeq so existing features,
-segmentation and models keep working during migration.
+`from_v1` converts a v1 SwingSeq (read with `src.dataio.schema.read_swingseq_json`), so
+v1 JSON stays readable.
 """
 
 from __future__ import annotations
@@ -270,58 +270,6 @@ def from_v1(seq) -> SwingSeqV2:
     out.extra = json.loads(json.dumps(extra, default=str))
     out.validate()
     return out
-
-
-def to_v1(seq2: SwingSeqV2):
-    """
-    Convert to a v1 `SwingSeq` for the existing features / segmentation / scoring code.
-    Club uses `best_xy()` (filtered if present). Canonical points v1 cannot
-    represent (club GRIP_BOTTOM / HOSEL) are dropped.
-    """
-    from src.dataio.schema import SwingSeq, VideoMeta
-
-    seq2.validate()
-    n, w, h = seq2.n_frames(), seq2.meta.w, seq2.meta.h
-    extra = json.loads(json.dumps(seq2.extra))
-
-    pose_lms = None
-    if seq2.body is not None:
-        canon_to_mp = {int(dst): src for src, dst in BODY_SCHEMAS["mediapipe33"].items()}
-        xy, conf = seq2.body.best_xy(), seq2.body.conf
-        pose_lms = []
-        for i in range(n):
-            frame = [[float("nan"), float("nan"), 0.0, 0.0] for _ in range(_V1_POSE_SLOTS)]
-            for c, slot in canon_to_mp.items():
-                x, y = float(xy[i, c, 0]), float(xy[i, c, 1])
-                if math.isfinite(x) and math.isfinite(y):
-                    cf = float(conf[i, c])
-                    frame[slot] = [x / w, y / h, 0.0, cf if math.isfinite(cf) else 0.0]
-            pose_lms.append(frame if any(math.isfinite(lm[0]) for lm in frame) else None)
-
-    club_kpts = None
-    if seq2.club is not None:
-        canon_order = [CLUB_SCHEMAS[V1_CLUB_SCHEMA][j] for j in range(3)]
-        xy = seq2.club.best_xy()
-        club_kpts = []
-        for i in range(n):
-            pts = [[float(xy[i, int(c), 0]), float(xy[i, int(c), 1])] for c in canon_order]
-            club_kpts.append(pts if any(math.isfinite(p[0]) for p in pts) else None)
-        if seq2.club_box_conf is not None:
-            kc = seq2.club.conf[:, [int(c) for c in canon_order]]
-            extra["club_conf"] = {
-                "box": [None if not math.isfinite(b) else float(b) for b in seq2.club_box_conf],
-                "kpt": [None if not np.isfinite(r).any() else [float(v) for v in r] for r in kc],
-            }
-
-    return SwingSeq(
-        meta=VideoMeta(fps=float(seq2.meta.fps), w=int(w), h=int(h), src=seq2.meta.src),
-        frame_idx=list(range(n)),
-        t=[float(t) / 1000.0 for t in (seq2.t_ms - seq2.t_ms[0])] if n else [],
-        club_kpts_px=club_kpts,
-        pose_lms=pose_lms,
-        phase=None,
-        extra=extra,
-    )
 
 
 def _state_from(xy: np.ndarray, present: PointState) -> np.ndarray:

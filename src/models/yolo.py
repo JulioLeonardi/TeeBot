@@ -1,4 +1,8 @@
-"""Ultralytics YOLO pose-style keypoint model behind the common `KeypointModel` interface."""
+"""Ultralytics YOLO pose-style keypoint model behind the common `KeypointModel` interface.
+
+Legacy: Ultralytics is AGPL-3.0 and not installed by requirements.txt (pip install -r requirements-legacy.txt).
+Kept to reproduce the documented YOLO results; the web app uses MediaPipe and Faster R-CNN.
+"""
 
 from __future__ import annotations
 

@@ -108,9 +108,9 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - `web/index.html` plays the user's own file and draws the skeleton, club and current event on a canvas, with jump-to-event buttons, a tab per swing, cues, every measurement with its reliability and caveat, and the "not measured" list. The server-side render, ffmpeg step, anomaly model and `data/models` in the image are gone.
    - **Cues** (`src/feedback/cues_v2.py`): only the two whose quantity is unchanged from v1, with v1's thresholds and texts: tempo balance (backswing/downswing ratio) and tracking quality (measured fraction of the swing's body points). No new thresholds (#2). None fire on Swing1–5, so the measurements carry the result.
    - **Checked:** a temporary Modal run on Swing4 (T4, 46 s including a cold start) gave the same events as the local CPU run; headless Chrome against a local stand-in server passed 14 checks (upload, tabs, event buttons land on the right frame, overlay drawn and aligned, no overflow). The Modal run found that MediaPipe needs `libegl1` and `libgles2` in the image.
-   - **Limits:** the browser must be able to play the user's file (HEVC `.mov` from iPhones may not play outside Safari; the page says so and still shows the analysis). The overlay is hidden if the browser shows the video in a different orientation from the server's decode. `score_video` and the v1 feedback stay until Phase 9 (step 20).
+   - **Limits:** the browser must be able to play the user's file (HEVC `.mov` from iPhones may not play outside Safari; the page says so and still shows the analysis). The overlay is hidden if the browser shows the video in a different orientation from the server's decode.
 6. **Make it safe to be public, then redeploy.** Redeploy needs your OK. Afterwards, check one clip end to end.
-   - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function; the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
+   - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function (`modal.Cron("0 * * * *")`; the first version used `modal.Period`, whose timer restarts at every deploy, so it never ran on 2026-12-25); the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
    - Checked with a temporary Modal app (not the deployed one): a 51 MB upload gets 413, a non-video gets the friendly error, Swing4 completes, and the job status no longer exposes its timestamp. `cleanup` was not run against the live storage; its first run after the deploy will delete the 7 legacy overlay videos (13.8 MB, all older than 24 h) on the `teebot-results` Volume.
    - **Owner, before the redeploy:** ✅ Modal limits are set (audit log: $5 net spend limit, 2026-12-18; $35 cycle budget, 2026-12-25). ✅ Licence settled (step 2). For step 7, a Claude API spend limit.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language. Provider: Claude API, Claude Haiku 5.5, on the owner's own account (2026-12-25; UF's LiteLLM credits were set aside because of their terms and their tie to enrollment).
@@ -150,8 +150,10 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 
 ### E. Clean up
 
-19. **Remaining issues.** [#2](https://github.com/JulioLeonardi/TeeBot/issues/2): rule thresholds are the owner's call. [#6](https://github.com/JulioLeonardi/TeeBot/issues/6): the isoforest won't load; the plan is to retire the anomaly model rather than retrain it.
-20. **Remove superseded code (Phase 9, §6).** Last, after step 5 has switched the app and the comparisons are done.
+19. **Remaining issues.** [#2](https://github.com/JulioLeonardi/TeeBot/issues/2): rule thresholds are the owner's call. #1 and #6 go with the code removed in step 20.
+20. ✅ **Superseded code removed (Phase 9, 2026-12-26).** The v1 per-clip pipeline is gone: `src/pipelines/` (`score_video`, extract, postprocess, report, scoring), `src/detect/` (old pose, club, phase and segment detectors, including the crashing MediaPipe adapter of #1), `src/features/`, `src/rules/`, `src/overlay/render.py`, the anomaly model (`train_isoforest`, #6), `feedback/contract.py` and `feedback/phase_assessment.py`, 17 scripts that used them, their tests, and the v1 writers (`write_swingseq_json`, `to_v1`, `derive_cue_scores`). About 5,400 lines in `src/`.
+    - Kept: v1 JSON stays readable (`read_swingseq_json` + `from_v1`, §7).
+    - **YOLO paths kept as legacy** (owner decision): the `yolo` model kind, `.pt` Stage 1 detectors, `modal_train.py::main`, `modal_bench.py`, `mine_negatives.py`. Ultralytics moved to `requirements-legacy.txt`; `requirements.txt` no longer has it, nor scipy, pandas, scikit-learn or joblib (nothing imports them now). The tests pass with all five blocked from importing.
 
 Optional:
 - 2.1 on a faster GPU (L4/A10G), if T4 throughput (58–60 fps) isn't enough.
@@ -171,13 +173,11 @@ Optional:
 | 6 Labelled 2D measurements, view-aware feedback | ✅ | `src/analysis/metrics.py` |
 | 7 Long-session runner, model registry | ✅ | `src/session/`, `src/models/`, `scripts/bench_session.py` |
 | 8 Evaluation & benchmarking tools | 🟡 club eval done; event labels open | §6 |
-| 9 Remove superseded code | ⏳ open: do last | §6 |
+| 9 Remove superseded code | ✅ done (2026-12-26) | §0 step 20 |
 
-There are 159 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
+There are 127 unit/integration tests and all pass on CPU (`.venv`, Python 3.12, versions pinned in `requirements.txt`). Every number in this page and in the audit's §8 table was measured.
 
-**Two pipelines exist side by side:**
-- **Per-clip (legacy, still the default):** `src/pipelines/score_video.py` → `extract.py`. It writes v1 JSON and, alongside it, a tracked v2 `.npz` with events and measurements. Its phase labels stay on the legacy detector unless `--phase_backend v2` is passed, because the isoforest model was trained on the legacy features.
-- **Session (new):** `python -m src.session.runner`. It decodes once, resumes after interruption, and handles multiple swings. It's v2 end to end and supports the two-stage club model. It is **not yet wired into the web app** (§0 step 5).
+**One pipeline:** the session runner, `python -m src.session.runner`. It decodes once, resumes after interruption, handles multiple swings, and is v2 end to end. The web app runs it through `src.app.result.analyze_video` (§0 step 5). The v1 per-clip pipeline was removed in §0 step 20.
 
 ---
 
@@ -455,13 +455,11 @@ Cite CADDIE in code and docs wherever its ideas are used (`# Ref: [CADDIE] §x`)
 
 ## 5. Open GitHub issues
 
-Standalone fixes, queued for agents. Each issue has its own acceptance criteria. #3, #4 and #5 are closed.
+Standalone fixes, queued for agents. Each issue has its own acceptance criteria. #1, #3, #4, #5 and #6 are closed.
 
 | Issue | What | Priority |
 |---|---|---|
-| [#6](https://github.com/JulioLeonardi/TeeBot/issues/6) | `isoforest_pipeline.joblib` won't load on scikit-learn 1.10 | Low: the plan is to retire the anomaly model (§0 step 19) |
-| [#2](https://github.com/JulioLeonardi/TeeBot/issues/2) | Rules / anomaly model silently skipped (missing default paths); Modal passes `rules=[]` | Owner decides the rule thresholds; don't invent them |
-| [#1](https://github.com/JulioLeonardi/TeeBot/issues/1) | Default MediaPipe backend crashes (`mp.solutions` removed) | Low: the new adapter `src/models/mediapipe_pose.py` replaces it in the session runner; only the legacy `src/detect/pose_mediapipe.py` still crashes, and Phase 9 removes it |
+| [#2](https://github.com/JulioLeonardi/TeeBot/issues/2) | Rule thresholds. The v1 rules engine and anomaly model are gone (§0 step 20); new cues in `src/feedback/cues_v2.py` need the owner's thresholds | Owner decides the rule thresholds; don't invent them |
 
 New small, standalone problems go in GitHub issues, not in docs. The repo is **public**: no personal details or private data in issue text.
 
@@ -472,16 +470,10 @@ New small, standalone problems go in GitHub issues, not in docs. The repo is **p
 **Phase 8: evaluation tools.** Build these as the Modal work produces data:
 - ✅ **Event accuracy:** 10 labelled swings on Swing1–5 and `scripts/eval_events.py` (§0 steps 3, 3a and 4). More labelled footage from other golfers is the open part (step 8).
 - ✅ **Club evaluation:** `scripts/eval_club.py` (PCK in pixels and shaft-relative, false positives per 1000 frames, `--sequential` for temporal models).
-- **Visual QA render** (AUDIT §7): frame, pose, club with measured vs estimated styling, trajectory, phase, confidences. The legacy `src/overlay/render.py` doesn't show v2 states yet.
+- **Visual QA render** (AUDIT §7): frame, pose, club with measured vs estimated styling, trajectory, phase, confidences. The legacy server-side render was removed (§0 step 20); the web page's canvas overlay already styles measured vs estimated points.
 - **Benchmarks:** `scripts/bench_session.py` already exists for the pipeline itself (stand-in model).
 
-**Phase 9: remove superseded code.** Only after the comparisons above:
-- `src/detect/phases.py` (legacy phase state machine, never emits Impact/Follow/Finish)
-- the System C phase windows in `src/feedback/phase_assessment.py`
-- `src/detect/swing_segments.py` (about 110 thresholds; replaced by `src/session/segment.py` for sessions)
-- duplicate helpers and the v1 writers
-
-Then switch `score_video` to the session runner (Modal already uses it, §0 step 5) and make `--phase_backend v2` the default once the anomaly model is retired (#6).
+**Phase 9: remove superseded code.** ✅ Done (§0 step 20).
 
 **Known limitations:**
 - **Swing window for legacy feedback:** the per-clip feedback still uses the legacy focus window, which can span a cut (Swing4: frames 101–532 across the cut at 204). The v2 measurements and session runner are unaffected.
@@ -515,15 +507,14 @@ Then switch `score_video` to the session runner (Modal already uses it, §0 step
 ```bash
 # environment (Python 3.12; the system Python 3.14 lacks the stack)
 py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt
+# only for the legacy YOLO paths (Ultralytics, AGPL-3.0)
+.venv/Scripts/python.exe -m pip install -r requirements-legacy.txt
 # tests
 .venv/Scripts/python.exe -m pytest -q
-# one clip, legacy outputs + v2 npz
-.venv/Scripts/python.exe -m src.pipelines.score_video --video data/swing_videos/Swing4.mp4 \
-    --yolo_weights data/models/YOLO/best.pt --pose_backend yolo --pose_weights yolo11m-pose.pt --phase_backend v2
 # a session (resumable, multi-swing); a .task pose file means MediaPipe (configs/session.example.yaml has the download link)
 .venv/Scripts/python.exe -m src.session.runner --video data/swing_videos/Swing4.mp4 --out out/swing4 \
-    --pose_weights data/models/mediapipe/pose_landmarker_full.task --club_weights data/models/YOLO/best.pt --device auto
-# a session with the two-stage club model: put this in club.yaml and pass --config club.yaml
+    --pose_weights data/models/mediapipe/pose_landmarker_full.task --device auto --config club.yaml
+# club.yaml for the two-stage club model (the app's weights and threshold):
 #   club: {kind: club_two_stage, weights: "data/models/club_runs/frcnn_v2_neg/best.pth|data/models/club_runs/kpt_atto_v1/best.pt", conf: 0.2}
 # club model evaluation, every frame in order (box fallback on)
 .venv/Scripts/python.exe scripts/eval_club.py --kind club_two_stage --weights "<det.pt>|<heatmap.pt>" \

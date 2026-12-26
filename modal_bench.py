@@ -1,6 +1,7 @@
 """
 GPU benchmark of the session runner on Modal (Phase 2.1). Separate from modal_app.py,
-so the public web app is untouched.
+so the public web app is untouched. Legacy: it measures the YOLO pose + club models (Ultralytics,
+AGPL-3.0, from requirements-legacy.txt), which the web app no longer uses.
 
 Data comes from the private Volume `teebot-data` (the owner uploads it; it is never baked
 into an image or committed):
@@ -31,6 +32,7 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install(["libgl1", "libglib2.0-0"])
     .pip_install_from_requirements("requirements.txt")
+    .pip_install_from_requirements("requirements-legacy.txt")   # benchmarks the YOLO pose + club models
     .run_commands("mkdir -p /app/weights && cd /app/weights && python -c \"from ultralytics import YOLO; YOLO('yolo11m-pose.pt')\"")
     .env({"PYTHONPATH": "/app"})
     .add_local_dir("src", remote_path="/app/src")

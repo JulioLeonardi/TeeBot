@@ -86,7 +86,7 @@ def _load_detector(weights: str, device: str):
         from src.models.club_box import ClubBoxDetector
 
         return ClubBoxDetector(weights, device)
-    from src.models.yolo import construct_yolo
+    from src.models.yolo import construct_yolo   # legacy `.pt` detector: needs requirements-legacy.txt
 
     return construct_yolo(weights)
 

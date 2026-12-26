@@ -21,11 +21,6 @@ import copy
 
 Number = Union[int, float]
 
-CLUB_KPT_GRIP = 0
-CLUB_KPT_HEEL = 1
-CLUB_KPT_HEAD = 2
-
-
 def _isfinite(x: Any) -> bool:
     try:
         return x is not None and math.isfinite(float(x))
@@ -163,15 +158,6 @@ class SwingSeq:
         return obj
 
 
-def write_swingseq_json(seq: SwingSeq, path: Union[str, Path], *, indent: int = 2) -> Path:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    seq.validate(strict=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(seq.to_dict(), f, ensure_ascii=False, indent=indent)
-    return path
-
-
 def read_swingseq_json(path: Union[str, Path], *, strict: bool = True) -> SwingSeq:
     path = Path(path)
     with open(path, "r", encoding="utf-8") as f:
@@ -240,13 +226,3 @@ def slice_swingseq(seq: "SwingSeq", start: int, end: int) -> "SwingSeq":
 
     out.validate(strict=True)
     return out
-
-
-def swing_duration_s(seq: "SwingSeq") -> float:
-    n = seq.n_frames()
-    if n <= 1:
-        return 0.0
-    if seq.t is not None and len(seq.t) == n and seq.t[0] is not None and seq.t[-1] is not None:
-        return float(seq.t[-1]) - float(seq.t[0])
-    fps = float(seq.meta.fps or 0.0)
-    return float(n - 1) / fps if fps > 0 else float(n - 1)
