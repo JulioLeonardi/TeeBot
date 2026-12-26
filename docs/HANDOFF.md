@@ -18,7 +18,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 ### A. Foundation
 
 1. **Merge [PR #8](https://github.com/JulioLeonardi/TeeBot/pull/8).** Owner.
-2. **Choose how the demo is licensed (§9.4).** Owner. The public repo has no licence file, and the choice affects whether the trained weights can stay private. Settle it before step 6 redeploys the app.
+2. ✅ **Licence: Apache-2.0** (owner decision, 2026-12-25). `LICENSE` covers the code; weights, data and clips stay private and keep their own terms, listed in the README. Possible because Ultralytics is out of the app (steps 4 and 15, §9.4 option B).
 3. ✅ **Label swing events (Phase 8, §6).** Every "use a smaller or cheaper model" decision below depends on these labels.
    - ✅ The labelling sheet (`scripts/build_event_label_sheet.py`) and scorer (`scripts/eval_events.py`) are built. Commands are in §8.
    - ✅ Labels done (2026-12-25): 10 swings on Swing1–5, in `data/annotated_frames/event_labels.json` (git-ignored).
@@ -112,7 +112,7 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
 6. **Make it safe to be public, then redeploy.** Redeploy needs your OK. Afterwards, check one clip end to end.
    - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function; the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
    - Checked with a temporary Modal app (not the deployed one): a 51 MB upload gets 413, a non-video gets the friendly error, Swing4 completes, and the job status no longer exposes its timestamp. `cleanup` was not run against the live storage; its first run after the deploy will delete the 7 legacy overlay videos (13.8 MB, all older than 24 h) on the `teebot-results` Volume.
-   - **Owner, before the redeploy:** set a workspace spend limit in the Modal dashboard, settle the licence (step 2), and, for step 7, a Claude API spend limit.
+   - **Owner, before the redeploy:** ✅ Modal limits are set (audit log: $5 net spend limit, 2026-12-18; $35 cycle budget, 2026-12-25). ✅ Licence settled (step 2). For step 7, a Claude API spend limit.
 7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
 9. **Launch polish.** A sample swing that works without uploading, a shareable result, and a README with a demo link, architecture diagram and measured numbers.
@@ -491,6 +491,8 @@ Then switch `score_video` to the session runner (Modal already uses it, §0 step
 - **Weights and data stay private** (git-ignored); the repo is public.
 - **Pose model (2026-12-25):** MediaPipe Pose Landmarker Full, not `yolo11m-pose` (§0 step 4).
 - **Finish event (2026-12-25):** the first frame of the held finish pose (follow-through complete, hands high, facing the target; some sway allowed), not the first fully still frame.
+- **Licence (2026-12-25):** **Apache-2.0** for the code (`LICENSE`). Weights and data are not covered.
+- **Club Stage 1 (2026-12-25):** torchvision Faster R-CNN `frcnn_v2_neg` at box threshold 0.2, not YOLO (§3.6).
 - **Product (2026-12-19):** a **free portfolio demo** for now. The owner will absorb modest API and GPU costs. A paid version is only a possibility; §10 lists what it would require.
 
 ---
@@ -587,7 +589,7 @@ This is a reading of the published licences, not legal advice.
 | **A. Open-source the app under AGPL-3.0** | Add a `LICENSE` file and link the source from the app | On Ultralytics' reading, the trained YOLO weights are covered too, which conflicts with keeping weights private. Combining AGPL code with non-commercial weights is also unclear |
 | **B. Replace YOLO first** | MediaPipe for pose and YOLOX for Stage 1 (both Apache-2.0) | Delays launch by one detector retrain. Weights can stay private, and half of §10 is done |
 
-**Recommendation: B**, because the weights are meant to stay private (§7). Do steps 4 and 15 before step 6. If MediaPipe fails the step 4 comparison, use another permissively licensed pose model. Choose A only if you're willing to publish the YOLO-trained weights.
+**Chosen: B, then Apache-2.0 for the code** (2026-12-25; step 2). Original recommendation: B, because the weights are meant to stay private (§7). Do steps 4 and 15 before step 6. If MediaPipe fails the step 4 comparison, use another permissively licensed pose model. Choose A only if you're willing to publish the YOLO-trained weights.
 
 Either way, credit the Roboflow dataset (CC BY 4.0) and CADDIE in the app or README.
 
