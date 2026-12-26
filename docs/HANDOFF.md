@@ -113,7 +113,20 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
    - ✅ Controls in code (2026-12-25, `src/app/limits.py`, `modal_app.py`, §9.5): per-IP (5) and whole-app (60) daily caps; clips up to 30 s, 1,800 frames and 4K, checked on the server and the length also in the browser; generic error messages (details go to the Modal logs); results and job records deleted after 24 h by an hourly `cleanup` function; the page says what is stored, for how long, and what the app can't do. Function timeout cut to 300 s.
    - Checked with a temporary Modal app (not the deployed one): a 51 MB upload gets 413, a non-video gets the friendly error, Swing4 completes, and the job status no longer exposes its timestamp. `cleanup` was not run against the live storage; its first run after the deploy will delete the 7 legacy overlay videos (13.8 MB, all older than 24 h) on the `teebot-results` Volume.
    - **Owner, before the redeploy:** ✅ Modal limits are set (audit log: $5 net spend limit, 2026-12-18; $35 cycle budget, 2026-12-25). ✅ Licence settled (step 2). For step 7, a Claude API spend limit.
-7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language.
+7. **LLM coaching text (§9.3).** Turns the pipeline's own cues into plain language. Provider: Claude API, Claude Haiku 5.5, on the owner's own account (2026-12-25; UF's LiteLLM credits were set aside because of their terms and their tie to enrollment).
+   - In code (2026-12-25, not deployed): `src/feedback/coaching_text.py` writes 80–150 words per swing from the result JSON (cues, measurements with reliability and caveats, the not-measured list; no video, no events). Effort `low`, no sampling parameters. `swing["coaching"]` is None, and the page shows the cue text as before, if the call fails, is refused, stops early, or the text uses a number that isn't in the input. `modal_app._add_coaching` calls it after the analysis and never fails the job.
+   - The page shows the text above the cues with "Written by Claude Haiku from the measurements below…", and the about text says the measurements go to Anthropic's API.
+   - **Owner:** create an API key in the Claude Console, set a spend limit there, and store the key as the Modal secret `anthropic-api-key` (`ANTHROPIC_API_KEY`). The deploy fails until that secret exists.
+   - ✅ Key in the Modal secret `anthropic-api-key` (owner, 2026-12-25).
+   - **Trial (2026-12-25, on Modal with the secret):** Swing1–5's 10 swings plus one with both cues (from `swing_cues`).
+     - First run: 2 of 11 fell back (one invented number, one `max_tokens` hit while thinking), and **5 texts said the head "rose" when it dropped**: Haiku misread negative values, and the description "Head rise…" outweighed a separate direction field.
+     - Fix: signed metrics go to the model as finished sentences ("From address to impact the head moved down by 0.0426 body heights."), `max_tokens` 2048, and rules against praise and guessed causes.
+     - Final run: 11 of 11 accepted, every direction matches the data, low-reliability readings are called uncertain, both cues explained with their severity. About 1,700 tokens in and 850 out (mostly thinking), so about $0.0006 per swing.
+     - Left as is: occasional over-precision ("40.783 degrees") and caveats of two measurements merged into one sentence.
+     - Live check (Swing4) found two wording slips; prompt and input tightened, then four more trial runs:
+       - Calling a reliable reading "uncertain" (it applied the 0.3 bar itself): **fixed** by sending `"uncertain": true` only below 0.3 instead of the reliability number.
+       - Turning a caveat into a claim about this swing ("so it rests on few frames"): rules added, but it still appears in about 1 text in 11, always the finish-speed caveat. Mild; a structural fix would be stating the caveat only when the swing has the "no held finish" note.
+       - Number check bug found and fixed: "5,367 ms" was read as two numbers.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
 9. **Launch polish.** A sample swing that works without uploading, a shareable result, and a README with a demo link, architecture diagram and measured numbers.
 

@@ -61,6 +61,22 @@ web_image = (
     .add_local_dir("src", remote_path="/app/src")      # only src.app.limits is imported here
 )
 
+def _add_coaching(result: dict) -> None:
+    """swing["coaching"] = {"text", "model"} or None; None makes the page show the cue text.
+    Never fails the analysis."""
+    import anthropic
+
+    from src.feedback.coaching_text import coaching_text
+
+    client = anthropic.Anthropic(timeout=30.0)
+    for swing in result["swings"]:
+        try:
+            swing["coaching"] = coaching_text(swing, client)
+        except Exception:
+            traceback.print_exc()
+            swing["coaching"] = None
+
+
 # ── GPU pipeline function ──────────────────────────────────────────────────────
 
 @app.function(
@@ -69,6 +85,8 @@ web_image = (
     cpu=4.0,
     timeout=300,                         # a 30 s clip takes about 1 min; this caps a bad case
     volumes={"/results": result_vol, "/data": data_vol},
+    # ANTHROPIC_API_KEY for the coaching text (HANDOFF §9.3); the key never reaches the browser.
+    secrets=[modal.Secret.from_name("anthropic-api-key", required_keys=["ANTHROPIC_API_KEY"])],
 )
 def analyze_swing(job_id: str, video_bytes: bytes) -> None:
     """Session runner on the upload; the result JSON (keypoints, events, measurements, cues)
@@ -95,6 +113,7 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
                 club=ModelSpec("club_two_stage", CLUB_WEIGHTS, "roboflow_v9", device="cuda:0", conf=CLUB_CONF),
             )
             result = analyze_video(str(video_path), str(tmp / "session"), cfg)
+        _add_coaching(result)
 
         Path(f"/results/{job_id}.json").write_text(json.dumps(result, allow_nan=False))
         result_vol.commit()
