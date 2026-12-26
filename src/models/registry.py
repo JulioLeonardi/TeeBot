@@ -70,6 +70,6 @@ def _two_stage_factory(spec: ModelSpec) -> KeypointModel:
     return TwoStageClubModel(spec)
 
 
-register_kind("yolo", _yolo_factory)
+register_kind("yolo", _yolo_factory)   # legacy, needs requirements-legacy.txt (src/models/yolo.py)
 register_kind("mediapipe", _mediapipe_factory)
 register_kind("club_two_stage", _two_stage_factory)

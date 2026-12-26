@@ -35,19 +35,13 @@ POSE_WEIGHTS = "/app/weights/pose_landmarker_full.task"
 # Stage 1 is torchvision Faster R-CNN (BSD-3 code, scripts/train_club_detector.py), not YOLO.
 CLUB_WEIGHTS = "/data/runs/club/frcnn_v2_neg/best.pth|/data/runs/club/kpt_atto_v1/best.pt"
 CLUB_CONF = 0.2   # box score threshold, chosen on Swing3 + negatives (HANDOFF §3)
-# The app no longer uses Ultralytics (AGPL-3.0), so it is left out of the image; the
-# pins stay in requirements.txt, which training and benchmarks still install whole. Read only
-# where the image is built: containers import this module too, without requirements.txt.
-APP_REQUIREMENTS = [line.strip() for line in Path(__file__).with_name("requirements.txt").read_text().splitlines()
-                    if line.strip() and not line.startswith("#") and not line.startswith("ultralytics")
-                    ] if modal.is_local() else []
 
 data_vol = modal.Volume.from_name("teebot-data")
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install(["libgl1", "libglib2.0-0", "libegl1", "libgles2"])   # EGL/GLES: MediaPipe Tasks on Linux
-    .pip_install(APP_REQUIREMENTS)
+    .pip_install_from_requirements("requirements.txt")   # no Ultralytics (AGPL-3.0): requirements-legacy.txt
     .run_commands(f"mkdir -p /app/weights && python -c \"import urllib.request; urllib.request.urlretrieve('{POSE_URL}', '{POSE_WEIGHTS}')\"")
     .env({"PYTHONPATH": "/app"})
     .add_local_dir("src", remote_path="/app/src")
@@ -128,7 +122,9 @@ def analyze_swing(job_id: str, video_bytes: bytes) -> None:
 
 # ── Hourly cleanup ─────────────────────────────────────────────────────────────
 
-@app.function(image=web_image, volumes={"/results": result_vol}, schedule=modal.Period(hours=1))
+# Cron, not Period: a Period timer restarts at every deploy, so with deploys less than an hour
+# apart cleanup never ran (2026-12-25). Cron runs at the top of each hour regardless.
+@app.function(image=web_image, volumes={"/results": result_vol}, schedule=modal.Cron("0 * * * *"))
 def cleanup() -> None:
     """Delete results and job records older than the retention period, and old daily counters."""
     from src.app.limits import Limits, expired, stale_count_keys

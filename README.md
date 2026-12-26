@@ -9,13 +9,15 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt -r requirements-dev.txt
 ```
 
+`requirements-legacy.txt` adds Ultralytics (AGPL-3.0), needed only for the legacy YOLO models and training runs. The web app doesn't use it.
+
 ## Tests
 
 ```bash
-python -m pytest tests --ignore=tests/club_extract_single.py --ignore=tests/keypoint_sanity.py
+python -m pytest tests --ignore=tests/keypoint_sanity.py
 ```
 
-The two ignored files are manual scripts that need local model weights.
+The ignored file is a manual script that needs local YOLO weights.
 
 ## License
 

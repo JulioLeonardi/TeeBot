@@ -1,0 +1,4 @@
+# Legacy YOLO paths only: the `yolo` model kind (src/models/yolo.py), `.pt` Stage 1 detectors,
+# modal_train.py::main and modal_bench.py. Ultralytics is AGPL-3.0; the web app does not install it.
+# Install on top of requirements.txt.
+ultralytics==8.4.245

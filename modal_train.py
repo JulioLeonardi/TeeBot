@@ -6,6 +6,9 @@ Reads the leakage-free split from the private Volume `teebot-data`
 run plus eval_test.json / eval_valid.json to /data/runs/club/<name>/ on the Volume, and a
 copy of the eval results locally to data/outputs/club_train/<name>.json.
 
+`main` trains with Ultralytics (legacy, AGPL-3.0; the image adds requirements-legacy.txt). It is kept
+to reproduce the YOLO runs in HANDOFF §3; the web app's Stage 1 comes from `detector` below.
+
 Default = the recipe of the current best.pt (read from its train_args): YOLOv8n-pose,
 Ultralytics defaults, 250 epochs, patience 100, imgsz 640, batch 16, seed 0. Only the
 data changes, so this is the clean A/B baseline for Phase 4.
@@ -41,6 +44,7 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install(["libgl1", "libglib2.0-0"])
     .pip_install_from_requirements("requirements.txt")
+    .pip_install_from_requirements("requirements-legacy.txt")   # YOLO runs (main, and --det-run on a YOLO detector)
     .env({"PYTHONPATH": "/app"})
     # Pretrained Stage 2 backbone, fetched once at build time
     .run_commands("python -c \"import timm; timm.create_model('convnextv2_atto.fcmae_ft_in1k', pretrained=True)\"")

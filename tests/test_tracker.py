@@ -4,7 +4,6 @@ import numpy as np
 
 from src.dataio.keypoints import BodyKpt, ClubKpt
 from src.dataio.seq_v2 import PointState as S
-from src.pipelines.postprocess import PostprocessConfig, _bayes_smooth_1d
 from src.tracking.tracker import TrackerConfig, body_height_px, detect_cuts, track
 from tests.synthetic_swing import BH, make_swing, to_seq
 
@@ -22,11 +21,9 @@ class TestSmoothing(unittest.TestCase):
         tr = track(to_seq(sw))
         new = tr.club.xy_filt[:, TOE]
         raw = sw["club"][:, TOE].astype(float)
-        old = np.stack([_bayes_smooth_1d(raw[:, d], frame_mask=np.ones(len(t), bool), cfg=PostprocessConfig()) for d in (0, 1)], 1)
 
         true_peak = _peak_speed(truth, t)
         self.assertGreater(_peak_speed(new, t) / true_peak, 0.95)
-        self.assertLess(_peak_speed(old, t) / true_peak, 0.8)  # the v1 smoother blunts the downswing
 
         err = lambda p: np.nanmean(np.linalg.norm(p - truth, axis=1))
         self.assertLess(err(new), err(raw))

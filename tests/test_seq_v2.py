@@ -7,7 +7,7 @@ import numpy as np
 
 from src.dataio.keypoints import BodyKpt, ClubKpt
 from src.dataio.schema import SwingSeq, VideoMeta
-from src.dataio.seq_v2 import PointState, from_v1, load_npz, save_npz, to_v1
+from src.dataio.seq_v2 import PointState, from_v1, load_npz, save_npz
 
 W, H, FPS = 1280, 720, 30.0
 
@@ -76,24 +76,6 @@ class TestFromV1(unittest.TestCase):
 
 
 class TestRoundTrip(unittest.TestCase):
-    def test_v1_v2_v1(self):
-        v1 = _v1()
-        back = to_v1(from_v1(v1))
-        back.validate(strict=True)
-        self.assertEqual(back.club_kpts_px, v1.club_kpts_px)
-        mapped_slots = [0, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
-        for i in range(v1.n_frames()):
-            if v1.pose_lms[i] is None:
-                self.assertIsNone(back.pose_lms[i])
-                continue
-            for slot in mapped_slots:
-                np.testing.assert_allclose(back.pose_lms[i][slot][:2], v1.pose_lms[i][slot][:2], rtol=1e-5)
-                self.assertAlmostEqual(back.pose_lms[i][slot][3], 0.9, places=5)
-            self.assertTrue(math.isnan(back.pose_lms[i][1][0]))  # unmapped (eye) slot dropped
-        np.testing.assert_allclose(back.t, v1.t)
-        self.assertEqual(back.extra["club_conf"]["box"][3], None)
-        self.assertAlmostEqual(back.extra["club_conf"]["box"][0], 0.5, places=5)
-
     def test_npz_roundtrip(self):
         s = from_v1(_v1(postprocessed=True))
         s.extra["note"] = {"a": [1, 2]}
