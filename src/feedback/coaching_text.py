@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-5-5"
+UNCERTAIN_BELOW = 0.3   # the page marks metrics below this reliability as "(low)"
 SMALL_INTS = set(range(11))   # counting words written as digits ("2 swings") are fine
 
 # Signed metrics go to the model as a finished sentence with the direction in words. Haiku misread
@@ -62,8 +63,8 @@ Rules:
 - Do not guess why a measurement is unreliable or why anything happened.
 - Mention at most four measurements, preferring the most reliable.
 - Use only numbers that appear in the input. You may round them. Do not compute new ones.
-- A measurement with reliability below 0.3 may be mentioned only as uncertain.
-- Pass on the caveat of any measurement you mention.
+- A measurement marked "uncertain": true may be mentioned only as uncertain. Do not call any other measurement uncertain, rough or less reliable, and do not comment on how reliable it is.
+- Pass on the caveat of any measurement you mention, as the general condition it states (for example "short or cut-off finishes give few frames"). Do not claim the caveat applies to this swing, and do not draw a conclusion from it (not "so this figure rests on few frames").
 - End with one sentence saying that some things, such as hip and shoulder turn, can't be measured from one camera.
 - Units: "bh" is the golfer's body height (0.05 bh is 5% of body height); "deg" is degrees; "ms" is milliseconds.
 - Write 80 to 150 words of plain text in the second person, in one or two paragraphs. No markdown, headings or lists."""
@@ -83,7 +84,11 @@ def prompt_input(swing: Dict[str, Any]) -> Dict[str, Any]:
 
 def _metric(m: Dict[str, Any]) -> Dict[str, Any]:
     v = float(m["value"])
-    out = {"name": m["name"], "reliability": round(float(m["reliability"]), 2), "caveat": m.get("caveat")}
+    # The flag, not the reliability number: Haiku applied the 0.3 bar itself and got it wrong
+    # (called a 0.34 reading uncertain).
+    out = {"name": m["name"], "caveat": m.get("caveat")}
+    if float(m["reliability"]) < UNCERTAIN_BELOW:
+        out["uncertain"] = True
     if m["name"] in FINDINGS:
         sentence, pos, neg = FINDINGS[m["name"]]
         a = f"{abs(v):.3g}"
@@ -130,7 +135,7 @@ def unsupported_numbers(text: str, data: Dict[str, Any]) -> list:
     values = []
     for m in data["metrics"]:
         v = abs(m["amount"] if "amount" in m else m["value"])
-        values += [v, abs(m["reliability"]), abs(m["reliability"]) * 100]
+        values.append(v)
         if m["name"].endswith("_bh") or m.get("unit") == "bh":
             values.append(v * 100)            # as a percent of body height
         if m.get("unit") == "ms":
@@ -141,7 +146,8 @@ def unsupported_numbers(text: str, data: Dict[str, Any]) -> list:
         for tok in re.findall(r"\d+(?:\.\d+)?", c.get("evidence_summary") or ""):   # e.g. "pose visibility=0.500"
             values += [float(tok), float(tok) * 100]
     bad = []
-    for tok in re.findall(r"\d+(?:\.\d+)?", text):
+    for tok in re.findall(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?", text):   # "5,367" is one number
+        tok = tok.replace(",", "")
         y = float(tok)
         d = len(tok.split(".")[1]) if "." in tok else 0
         if d == 0 and y in SMALL_INTS:

@@ -123,6 +123,10 @@ Read [AUDIT_PHASE1.md](AUDIT_PHASE1.md) for the full audit and plan. This page c
      - Fix: signed metrics go to the model as finished sentences ("From address to impact the head moved down by 0.0426 body heights."), `max_tokens` 2048, and rules against praise and guessed causes.
      - Final run: 11 of 11 accepted, every direction matches the data, low-reliability readings are called uncertain, both cues explained with their severity. About 1,700 tokens in and 850 out (mostly thinking), so about $0.0006 per swing.
      - Left as is: occasional over-precision ("40.783 degrees") and caveats of two measurements merged into one sentence.
+     - Live check (Swing4) found two wording slips; prompt and input tightened, then four more trial runs:
+       - Calling a reliable reading "uncertain" (it applied the 0.3 bar itself): **fixed** by sending `"uncertain": true` only below 0.3 instead of the reliability number.
+       - Turning a caveat into a claim about this swing ("so it rests on few frames"): rules added, but it still appears in about 1 text in 11, always the finish-speed caveat. Mild; a structural fix would be stating the caveat only when the swing has the "no held finish" note.
+       - Number check bug found and fixed: "5,367 ms" was read as two numbers.
 8. **Test on other golfers.** Owner: collect 10–20 consented swings from different people, places and phones. Report failures as well as successes, and fix the worst failure before promoting the app.
 9. **Launch polish.** A sample swing that works without uploading, a shareable result, and a README with a demo link, architecture diagram and measured numbers.
 

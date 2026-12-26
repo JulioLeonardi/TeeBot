@@ -61,6 +61,9 @@ class TestCoachingText(unittest.TestCase):
         self.assertNotIn("description", head)          # "Head rise ..." made Haiku say "rose"
         tempo = next(m for m in prompt_input(SWING)["metrics"] if m["name"] == "tempo_ratio")
         self.assertEqual(tempo["value"], 3.72)
+        self.assertTrue(head["uncertain"])                 # reliability 0.2
+        self.assertNotIn("uncertain", tempo)              # 0.368
+        self.assertNotIn("reliability", tempo)
 
     def test_invented_number_falls_back(self):
         c = _Client(_resp("Tour players average a ratio of 3.0; yours is 3.72."))
@@ -76,9 +79,10 @@ class TestCoachingText(unittest.TestCase):
 
     def test_number_forms_allowed(self):
         data = prompt_input(SWING)
-        ok = "Ratio 3.72 (about 4), backswing 3100 ms or 3.1 s, head 5% of body height, reliability 37%, 2 swings."
+        ok = "Ratio 3.72 (about 4), backswing 3100 ms or 3.1 s, head 5% of body height, 2 swings."
         self.assertEqual(unsupported_numbers(ok, data), [])
         self.assertEqual(unsupported_numbers("A ratio of 2.5 or 15 degrees.", data), ["2.5", "15"])
+        self.assertEqual(unsupported_numbers("Backswing about 3,100 ms; ratios 3.72, 2.5.", data), ["2.5"])
 
     def test_cue_evidence_numbers_allowed(self):
         swing = dict(SWING, cues=[{"cue": "Possible issue: tracking quality is weak.", "severity": "med",
